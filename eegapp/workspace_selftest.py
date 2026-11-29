@@ -228,7 +228,7 @@ def single_steps(app, folder):
 
 def check_preprocess_views(app, folder, screenshot=None):
     from PySide6.QtCore import QSettings, Qt
-    from PySide6.QtWidgets import QLabel
+    from PySide6.QtWidgets import QLabel, QStyle, QStyleOptionComboBox
     from . import compat
     from .core import project as pj
     from .ui.main_window import MainWindow
@@ -263,12 +263,28 @@ def check_preprocess_views(app, folder, screenshot=None):
     def text(widget):
         return " ".join(label.text() for label in widget.findChildren(QLabel))
 
+    def record_text_width():
+        option = QStyleOptionComboBox()
+        page.recs.initStyleOption(option)
+        rect = page.recs.style().subControlRect(
+            QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, page.recs)
+        return rect.width()
+
     try:
         with patch("eegapp.ui.common.show_error") as error:
+            window.ai_action.setChecked(False)
+            app.processEvents()
+            name = records[0].id
+            metrics = page.recs.fontMetrics()
+            full_width = record_text_width()
+            assert full_width >= metrics.horizontalAdvance(name), (full_width, name)
             window.ai_action.setChecked(True)
             app.processEvents()
-            assert records[0].source in page.recs.toolTip()
-            assert page.recs.width() > page.recs.fontMetrics().horizontalAdvance(records[0].id) + 40
+            # Native styles reserve different amounts of space for the dropdown arrow.
+            assert record_text_width() >= metrics.horizontalAdvance("EEGLAB_连续记录")
+            assert page.recs.currentText() == name and page.recs.currentData() == name
+            assert page.recs.toolTip().splitlines() == [name, records[0].source]
+            assert [page.recs.itemText(i) for i in range(page.recs.count())] == [r.id for r in records]
             page.preview()
             wait()
             assert page.work_tabs.currentIndex() == 1 and len(page.view.findChildren(FigureCard)) >= 2
