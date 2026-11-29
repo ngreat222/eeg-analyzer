@@ -34,7 +34,9 @@ class MessageBody(QTextBrowser):
 
     def fit(self, *_):
         self.document().setTextWidth(max(1, self.viewport().width()))
-        height = math.ceil(self.document().size().height()) + 3
+        # Windows fractional display scaling can round CJK descenders outside Qt's
+        # text-document height. Leave room for the last rendered baseline.
+        height = math.ceil(self.document().size().height()) + self.fontMetrics().lineSpacing()//2 + 4
         if self.height() != height:
             self.setFixedHeight(height)
 

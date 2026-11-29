@@ -1,6 +1,6 @@
 """预处理页：只处理连续数据（通道、滤波、坏导、重参考、ICA），不需要事件。
 
-选择记录后显示处理概览，可进入对应的设置类别。
+选择记录后，从单步卡片或准备清单原地展开参数。
 处理结果是“干净的连续数据”，事件和分段在「事件与分段」页做。
 """
 import json
@@ -8,8 +8,8 @@ import os
 import re
 import unicodedata
 
-from PySide6.QtCore import Qt, QSignalBlocker
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout,
+from PySide6.QtCore import Qt, QSignalBlocker, QTimer
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
                                QMenu, QListWidget, QInputDialog, QLineEdit, QListWidgetItem, QMessageBox, QWidget,
                                QScrollArea, QTabWidget, QVBoxLayout)
 
@@ -22,12 +22,23 @@ from .channel_selection import ChannelDialog, ChannelPicker, channel_field
 from .common import combo, fspin, line, log
 from .widgets import ResultView, StepList, btn, checkbox, hbox, label
 from .segment_editor import SegmentEditor
+from .record_waveform import RecordWaveform, RecordingTimeline, Source
 
 MONTAGES = ["自动识别", "不设置"] + single.STANDARD_MONTAGES
 ICA_MODES = {"disabled": "关闭 ICA", "manual": "手动复核", "auto": "自动识别眼电", "keep": "保留全部成分"}
 PRE_FIELDS = ("order", "montage", "reref", "reref_channels", "notch", "harmonics", "l_freq", "h_freq", "resample",
               "interpolate", "ica", "ica_n", "ica_method", "ica_auto_eog")
 
+STEP_GUIDANCE = {
+    "通道": "核对哪些列来自脑电电极，排除时间戳、电量等设备信息。",
+    "坏段": "在波形上拖选受干扰的时间段，或先自动检测再复核。分段时跳过与标记重叠的试次。",
+    "陷波": "削弱电源干扰。中心频率可依据记录所在地区及频谱峰值选择。",
+    "高低通": "保留研究关心的频率范围。高通削弱慢漂移，低通削弱较高频率。",
+    "重采样": "调整每秒采样点数。目标采样率应高于所分析最高频率的两倍。",
+    "坏道插值": "选择接触不良的电极，再用周围电极估算它们的信号。",
+    "重参考": "选择平均电位或指定电极，作为计算各通道电压的参照。",
+    "ICA": "结合成分地形图和波形复核眨眼等伪迹，确认后才运行本步。",
+}
 
 _MINUTE_SECOND = re.compile(r"(\d+)\s*分(?:钟)?\s*(\d+(?:\.\d+)?)\s*秒")
 _ENDPOINT = rf"(?:\d+\s*分(?:钟)?\s*\d+(?:\.\d+)?\s*秒|{events._TIME})"
@@ -113,7 +124,7 @@ def parse_bad_segments(text, duration, sfreq=None):
 
 class PreprocessPage(BasePage):
     title = "预处理"
-    subtitle = "选择一个步骤单独运行，或按项目设置完成整条预处理。"
+    subtitle = "检查这条记录的电极和波形，按需要选择处理步骤。"
 
     def __init__(self, ctx):
         super().__init__(ctx)
@@ -127,9 +138,22 @@ class PreprocessPage(BasePage):
         overview = QWidget()
         sheet = QVBoxLayout(overview)
         sheet.setContentsMargins(1, 1, 1, 1)
-        step_card = QFrame()
-        step_card.setObjectName("Card")
-        single_layout = QVBoxLayout(step_card)
+        self.record_wave = RecordWaveform()
+        self.timeline = RecordingTimeline()
+        self.context_stat.parentWidget().hide()
+        self.main.layout().itemAt(0).layout().addWidget(self.timeline, 0, Qt.AlignVCenter)
+        self.record_wave.window_changed.connect(self.timeline.set_window)
+        self.timeline.seek.connect(self.record_wave.load)
+        self._wave_undo = None
+        self.record_wave.bad_clicked.connect(self._mark_wave_channel)
+        self.record_wave.segment_added.connect(self._mark_wave_segment)
+        self.record_wave.undo_requested.connect(self._undo_wave_mark)
+        self.record_wave.detect_requested.connect(lambda: self.detect_bads(waveform=True))
+        self.record_wave.segment_review.connect(lambda: self.review_quality("manual"))
+        sheet.addWidget(self.record_wave)
+        self.single_card = QFrame()
+        self.single_card.setObjectName("Card")
+        single_layout = QVBoxLayout(self.single_card)
         single_layout.setContentsMargins(18, 12, 18, 12)
         single_layout.addWidget(label("单步处理", "H2"))
         self.step_picker = combo(list(pj.SINGLE_STEPS))
@@ -146,16 +170,17 @@ class PreprocessPage(BasePage):
         self.step_hint = label("", "Sub", wrap=True)
         single_layout.addWidget(self.step_hint)
         single_layout.addWidget(self.step_fit_btn, 0, Qt.AlignLeft)
-        sheet.addWidget(step_card)
+        sheet.addWidget(self.single_card)
         sheet.addWidget(self.steps)
         sheet.addStretch()
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidget(overview)
+        self.overview_scroll = scroll
         self.work_tabs = QTabWidget()
         self.work_tabs.setAccessibleName("预处理视图")
-        self.work_tabs.addTab(scroll, "处理流程")
+        self.work_tabs.addTab(scroll, "波形与处理")
         self.view = ResultView(QWidget())
         self.work_tabs.addTab(self.view, "检查图与标记")
         self.result_view = ResultView(QWidget())
@@ -165,6 +190,7 @@ class PreprocessPage(BasePage):
         self.work_tabs.setTabEnabled(1, False)
         self.work_tabs.setTabEnabled(2, False)
         self._active_record = None
+        self._record_choices = {}
         self.work_tabs.currentChanged.connect(self._open_result)
         self.body.addWidget(self.work_tabs, 1)
         self.raw = self.ica = self.raw_ica = None
@@ -175,6 +201,7 @@ class PreprocessPage(BasePage):
         self.step_source.currentIndexChanged.connect(self._update_step_hint)
 
         s = self.section("当前记录")
+        self.step_sections = {"通道": s}
         self.cur = s.widget(label("—", "H2", wrap=True))
         self.chan = s.widget(label("非脑电通道：载入后自动识别", "Sub", wrap=True))
         s.widget(btn("检查通道…", self.check_channels, "accent", "mdi6.format-list-checks"))
@@ -185,12 +212,16 @@ class PreprocessPage(BasePage):
         self.montage = s.row("电极位置", combo(MONTAGES))
 
         s = self.section("预处理顺序与质量检查")
+        self.step_sections["坏段"] = s
+        quality_form = s.form
         s.widget(btn("调整处理顺序…", self.edit_order))
         self.segment_limit = s.row("自动坏段峰峰阈值", fspin(150, 1, 10000, 10, 1, " µV"))
-        s.widget(btn("手动编辑坏段…", lambda: self.review_quality("manual")))
-        s.widget(btn("自动检测并复核坏段…", lambda: self.review_quality("detect")))
+        manual_segments = s.widget(btn("手动编辑坏段…", lambda: self.review_quality("manual")))
+        detect_segments = s.widget(btn("自动检测并复核坏段…", lambda: self.review_quality("detect")))
         s.widget(btn("与 AI 助手讨论质量…", lambda: self.review_quality("ai")))
         s = self.section("滤波")
+        self.step_sections.update(dict.fromkeys(("陷波", "高低通", "重采样"), s))
+        filter_form = s.form
         self.notch = s.row("陷波", fspin(50, 0, 1000, 10, 1, " Hz"))
         self.harm = s.widget(checkbox("同时去除谐波"))
         self.lf = s.row("高通", fspin(0.1, 0, 1000, 0.1, 2, " Hz"))
@@ -199,13 +230,16 @@ class PreprocessPage(BasePage):
         s.widget(label("填 0 表示不做这一步。国内工频 50 Hz。做时频分析时低通要高于关心的频率。", "Muted", wrap=True))
 
         s = self.section("坏导与参考")
+        self.step_sections.update(dict.fromkeys(("坏道插值", "重参考"), s))
+        reference_form = s.form
         self.bads = channel_field(s, "坏导", line("", "例：FC5, T8"), "选择坏导…", lambda: self.pick_channels("坏导"))
-        s.widget(btn("在插值步骤前检测坏导", self.detect_bads, "accent", "mdi6.radar"))
+        detect_bad = s.widget(btn("在插值步骤前检测坏导", self.detect_bads, "accent", "mdi6.radar"))
         self.interp = s.widget(checkbox("插值坏导", True))
         self.reref = s.row("重参考", combo(["不改变", "平均参考", "指定通道"]))
         self.reref_ch = channel_field(s, "参考通道", line("", "例：M1, M2"), "选择参考…", lambda: self.pick_channels("参考通道"))
 
         s = self.section("ICA 去伪迹")
+        self.step_sections["ICA"] = s
         self.ica_on = s.widget(checkbox("用 ICA 去除伪迹", True))
         self.ica_n = s.row("成分数", line("", "留空 = 全部"))
         self.ica_m = s.row("算法", combo(["fastica", "infomax", "picard"]))
@@ -220,6 +254,32 @@ class PreprocessPage(BasePage):
         s.widget(btn("让视觉模型看 ICA 成分图…", self.discuss_ica))
         self.end_side()
 
+        self._step_fields = {
+            "坏段": (quality_form, (self.segment_limit, manual_segments, detect_segments)),
+            "陷波": (filter_form, (self.notch, self.harm)),
+            "高低通": (filter_form, (self.lf, self.hf)),
+            "重采样": (filter_form, (self.rs,)),
+            "坏道插值": (reference_form, (self.bads, self.interp, detect_bad)),
+            "重参考": (reference_form, (self.reref, self.reref_ch)),
+        }
+        self._focused_step = None
+        self.section_homes = {s: s.parentWidget().layout() for s in self.step_sections.values()}
+        self.inline_panel = QFrame(self.single_card)
+        self.inline_panel.setObjectName("InlineSettings")
+        self.inline_panel.hide()
+        inline = QVBoxLayout(self.inline_panel)
+        inline.setContentsMargins(12, 9, 12, 9)
+        self.focus_hint = label("", "Sub", wrap=True)
+        inline.addWidget(self.focus_hint)
+        self.filter_choice = combo(["陷波", "高低通", "重采样"])
+        self.filter_choice.setAccessibleName("滤波步骤")
+        self.filter_choice.textActivated.connect(self.step_picker.setCurrentText)
+        inline.addWidget(self.filter_choice, 0, Qt.AlignLeft)
+        self.focus_run = btn("运行这一步", lambda: self.process_step(self._focused_step), "primary", "mdi6.play")
+        inline.addWidget(self.focus_run, 0, Qt.AlignLeft)
+        self.step_picker.currentTextChanged.connect(self._change_inline_step)
+        self.step_picker.textActivated.connect(
+            lambda step: self._open_inline(step) if not self._focused_step else None)
         more = btn("更多操作", None, None, "mdi6.dots-horizontal")
         menu = QMenu(more)
         menu.addAction("浏览波形", self.browse)
@@ -227,10 +287,16 @@ class PreprocessPage(BasePage):
         menu.addAction("查看成分波形", self.browse_components)
         menu.addAction("用 AI 复核 ICA 成分图…", self.discuss_ica)
         menu.addSeparator()
-        menu.addAction("批量处理全部记录", self.process_all)
+        menu.addAction("按完整流程处理这条记录", self.process_one)
+        menu.addAction("选择多条记录批量预处理…", lambda: self.ctx.open_work_page("批量预处理"))
         more.setMenu(menu)
-        self.action_row(more, btn("载入查看", self.preview, None, "mdi6.eye-outline"),
-                        btn("处理这条记录", self.process_one, "primary", "mdi6.play"))
+        preview = btn("载入查看", self.preview, None, "mdi6.eye-outline")
+        preview.setToolTip("查看当前记录的波形与频谱")
+        self.to_events = btn("这条记录的事件与分段", self._go_to_events, None, "mdi6.arrow-right")
+        self._work_actions = (more, preview, self.to_events)
+        self.adjust_step = btn("调整本步参数", self._adjust_result_step, None, "mdi6.tune-variant")
+        self.adjust_step.hide()
+        self.action_row(*self._work_actions, self.adjust_step)
         for field in (self.ica_on, self.ica_auto, self.rename, self.interp, self.harm):
             field.clicked.connect(self._save_manual_settings)
         for field in (self.montage, self.reref, self.ica_m):
@@ -244,21 +310,135 @@ class PreprocessPage(BasePage):
             field.editingFinished.connect(lambda field=field: self._save_manual_settings() if field.isModified() else None)
 
     def open_step(self, name):
-        category = {"通道":"当前记录", "滤波":"滤波",
-                    "坏段":"预处理顺序与质量检查", "坏导":"坏导与参考", "ICA":"ICA 去伪迹"}
-        target = {"通道":"通道", "坏导":"坏道插值", "ICA":"ICA"}.get(name)
-        if name == "滤波" and self.step_picker.currentText() not in pj.STEPS:
-            target = self.project.pipeline.order[0]
-        if target:
-            self.step_picker.setCurrentText(target)
-        self.group_picker.setCurrentText(category[name])
-        self.show_settings(True)
+        if self.steps.expanded_name == name:
+            self._close_inline()
+            return
+        step = {"通道": "通道", "坏段": "坏段", "坏导": "坏道插值", "ICA": "ICA"}.get(name)
+        if name == "滤波":
+            current = self.step_picker.currentText()
+            step = current if current in ("陷波", "高低通", "重采样") else "高低通"
+        if step:
+            self._open_inline(step, name)
 
     def show_step_settings(self):
-        name = self.step_picker.currentText()
-        category = {"通道":"当前记录", "坏道插值":"坏导与参考", "重参考":"坏导与参考", "ICA":"ICA 去伪迹"}
-        self.group_picker.setCurrentText(category.get(name, "滤波"))
-        self.show_settings(True)
+        if self._focused_step and not self.steps.expanded_name:
+            self._close_inline()
+        else:
+            self._open_inline(self.step_picker.currentText())
+
+    def _change_inline_step(self, step):
+        if self._focused_step and self._focused_step != step:
+            row = self.steps.expanded_name
+            self._open_inline(step, "滤波" if row == "滤波" and step in ("陷波", "高低通", "重采样") else None)
+
+    def _open_inline(self, step, row=None):
+        if not self._current():
+            return
+        if not self._close_inline():
+            return
+        if self.content.currentIndex():
+            self.show_settings(False)
+        self.work_tabs.setCurrentIndex(0)
+        if step != "坏段":
+            self.step_picker.setCurrentText(step)
+        self._focused_step = step
+        section = self.step_sections[step]
+        self.inline_panel.layout().insertWidget(2, section)
+        section.show()
+        if step in self._step_fields:
+            form, controls = self._step_fields[step]
+            for n in range(form.rowCount()):
+                item = form.itemAt(n, QFormLayout.FieldRole) or form.itemAt(n, QFormLayout.SpanningRole)
+                field = item.widget() if item else None
+                form.setRowVisible(n, bool(field and any(field is w or field.isAncestorOf(w) for w in controls)))
+        self.focus_hint.setText(STEP_GUIDANCE[step])
+        self.focus_hint.setVisible(row is not None)
+        self.filter_choice.setVisible(row == "滤波")
+        if row == "滤波":
+            with QSignalBlocker(self.filter_choice):
+                self.filter_choice.setCurrentText(step)
+        self.focus_run.setText("只运行" + step)
+        self.focus_run.setVisible(row is not None and step != "坏段")
+        self.focus_run.setEnabled(self.run_step_btn.isEnabled())
+        self.step_settings_btn.setText("收起参数" if row is None else "本步参数")
+        if row:
+            self.steps.set_detail(row, self.inline_panel)
+        else:
+            self.single_card.layout().addWidget(self.inline_panel)
+            self.inline_panel.show()
+        # Reveal the start of the editor even when a low row is expanded in a short window.
+        anchor = self.steps.entries[row] if row else self.step_settings_btn
+        QTimer.singleShot(0, self, lambda: self.overview_scroll.ensureWidgetVisible(anchor, 0, 36)
+                          if self._focused_step == step and self.steps.expanded_name == row else None)
+
+    def commit_inline(self):
+        if not self._focused_step or not self._active_record or self._active_record[0] is not self.project:
+            return True
+        editors = [edit for edit in self.inline_panel.findChildren(QLineEdit) if edit.isModified()]
+        if not editors:
+            return True
+        # A record selector can change before focus leaves its former editor.
+        selected = self.recs.currentIndex()
+        bound = self.recs.findData(self._active_record[1])
+        if bound < 0:
+            return True
+        with QSignalBlocker(self.recs):
+            self.recs.setCurrentIndex(bound)
+            for spin in self._spinners:
+                if spin.lineEdit() in editors:
+                    spin.interpretText()
+            saved = self._save_pipe()
+            if saved:
+                for editor in editors:
+                    editor.setModified(False)
+                self.recs.setCurrentIndex(selected)
+        return saved
+
+    def _close_inline(self):
+        step = self._focused_step
+        if not step:
+            return True
+        if not self.commit_inline():
+            return False
+        self._focused_step = None
+        self.steps.clear_detail()
+        self.inline_panel.hide()
+        self.single_card.layout().removeWidget(self.inline_panel)
+        section = self.step_sections[step]
+        self.section_homes[section].insertWidget(0, section)
+        if step in self._step_fields:
+            form, _ = self._step_fields[step]
+            for n in range(form.rowCount()):
+                form.setRowVisible(n, True)
+        section.show()
+        self.step_settings_btn.setText("本步参数")
+        return True
+
+    def show_settings(self, enabled):
+        if (enabled or self.content.currentIndex()) and not self._close_inline():
+            with QSignalBlocker(self.side_button):
+                self.side_button.setChecked(bool(self.content.currentIndex()))
+            return
+        super().show_settings(enabled)
+        self._result_action()
+
+    def _adjust_result_step(self):
+        cur = self._current()
+        if cur and cur[1].step_history:
+            self._open_inline(cur[1].step_history[-1]["step"])
+
+    def _result_action(self):
+        cur = self._current()
+        show = self.content.currentIndex() == 0 and self.work_tabs.currentIndex() == 2
+        step = cur[1].step_history[-1]["step"] if cur and cur[1].step_history else None
+        self.adjust_step.setVisible(bool(show and step))
+        if step:
+            self.adjust_step.setText(f"调整{step}")
+
+    def _go_to_events(self):
+        current = self._current()
+        if current:
+            self.ctx.goto("事件", subject=current[1].id)
 
     # ------------------------------------------------------------ 设置 <-> 界面
     def _load_pipe(self):
@@ -286,6 +466,9 @@ class PreprocessPage(BasePage):
             return True
         dirty = {}
         for subj, rec in affected:
+            fields = [name for obj, name, value in changes if obj is self.project.pipeline or obj is subj or obj is rec]
+            if not pj.preprocessing_change_affects(rec, fields):
+                continue
             dirty[subj.name] = subj
             changes.append((rec, "status", pj.REC_RAW))
             changes.append((rec, "record_epochs_file", ""))
@@ -428,9 +611,21 @@ class PreprocessPage(BasePage):
         cur = self._current()
         record_key = (self.project, cur[1].id) if cur else None
         if record_key != self._active_record:
-            if self._active_record and self._active_record[0] is not self.project:
+            if self._active_record and self._active_record[0] is self.project:
+                self._record_choices[self._active_record[1]] = (self.step_picker.currentText(), self.step_source.currentData())
+            elif self._active_record:
                 self._non_eeg_hint.clear()
+                self._record_choices.clear()
+            if not self._close_inline():
+                return
+            self.show_settings(False)
+            step, source = self._record_choices.get(cur[1].id if cur else None, (pj.SINGLE_STEPS[0], "auto"))
+            with QSignalBlocker(self.step_picker), QSignalBlocker(self.step_source):
+                self.step_picker.setCurrentText(step)
+                self.step_source.setCurrentIndex(self.step_source.findData(source))
             self._active_record = record_key
+            self._wave_undo = None
+            self.overview_scroll.verticalScrollBar().setValue(0)
             self.work_tabs.setCurrentIndex(0)
             self.view.reset()
             self.result_view.reset()
@@ -438,7 +633,13 @@ class PreprocessPage(BasePage):
             self.component_maps.clear()
             self.raw = self.ica = self.raw_ica = self._sig = None
         self.recs.setToolTip("\n".join(filter(None, (self.recs.currentText(), self.recs.currentData(Qt.ToolTipRole)))))
+        self.to_events.setEnabled(cur is not None)
         if cur is None:
+            self.record_wave.bind(None)
+            self.record_wave.hide()
+            self.timeline.hide()
+            self.heading.setText(self.title)
+            self.sub.setText(self.subtitle)
             self.work_tabs.setTabEnabled(2, False)
             self._update_step_hint()
             self.cur.setText("—")
@@ -447,6 +648,11 @@ class PreprocessPage(BasePage):
             return
         s, r = cur
         self.cur.setText(r.id)
+        self.heading.setText(r.id if len(r.id) <= 28 else r.id[:25]+"…")
+        self.heading.setToolTip(r.id)
+        self.sub.setText(os.path.basename(r.source))
+        self.sub.setToolTip(r.source)
+        self.timeline.show()
         self.bads.setText(single.format_channels(r.bads))
         self.locs.setText(s.locs)
         self.rename.setChecked(s.rename_from_locs)
@@ -462,6 +668,7 @@ class PreprocessPage(BasePage):
         self.work_tabs.setCurrentIndex(1)
 
     def _open_result(self, index):
+        self._result_action()
         if index != 2 or self.result_view.widget() is not self.result_view.empty:
             return
         cur = self._current()
@@ -494,9 +701,13 @@ class PreprocessPage(BasePage):
         if cur is None:
             return
         s, r = cur
+        self.record_wave.show()
+        self.record_wave.bind(Source(self.project.folder, r.id, r.source, s.locs, s.rename_from_locs,
+                                     None if r.non_eeg is None else tuple(r.non_eeg)))
+        self.record_wave.update_marks(r.bads, r.bad_segments, self._undo_matches(r))
         p = self.project.pipeline
         saved = pj.has_continuous_result(self.project, r)
-        partial = saved and bool(r.step_history) and r.status != pj.REC_DONE
+        partial = saved and bool(r.step_history) and r.status == pj.REC_PARTIAL
         done = saved and r.status == pj.REC_DONE
         self.steps.status.setText("已单步处理" if partial else "已处理" if done else "待重新处理" if r.clean_file else "待处理")
         self._update_step_hint()
@@ -546,14 +757,59 @@ class PreprocessPage(BasePage):
             (ch[0], "通道", ch[1] + "。核对参与分析的电极。", ch[2]),
             ("done" if r.bad_segments else "todo", "坏段",
              f"已标记 {len(r.bad_segments)} 个区间。分段时会跳过与这些区间重叠的试次。", ""),
-            ("done" if done or loaded else "todo", "滤波", " → ".join(p.order) + "。按设定顺序调整频段、采样率和参考。",
-             "已运行 " + "、".join(k for k in applied if k in pj.STEPS) if any(k in pj.STEPS for k in applied) else ""),
+            ("done" if done or any(k in ("陷波", "高低通", "重采样") for k in applied) else "todo", "滤波",
+             "可独立运行陷波、高低通或重采样。",
+             "、".join(k for k in applied if k in ("陷波", "高低通", "重采样"))),
             (bads[0], "坏导", bads[1] + "。可根据其余电极插值估计坏导信号。", bads[2]),
             (ica[0], "ICA", ica[1] + "。结合地形图和时间波形判断眼电等伪迹。", ica[2]),
             ("done" if saved else "todo", "保存", ("单步结果已保存，可继续运行其他步骤或直接分段。" if partial
              else "已生成连续数据，可查看处理结果或继续分段。") if saved
              else "处理后将连续脑电保存为 FIF，供后续分段使用。", "已保存" if saved else ""),
         ])
+
+    def _undo_matches(self, record):
+        if not self._wave_undo:
+            return False
+        bound, field, previous, written = self._wave_undo
+        return bound is record and getattr(record, field) == written
+
+    def _write_wave_marks(self, field, value, *, undo=False):
+        cur = self._current()
+        if not cur or self.ctx.runner.busy or self._active_record != (self.project, cur[1].id):
+            return False
+        subj, rec = cur
+        previous = list(getattr(rec, field))
+        if previous == value or not self._commit([(rec,field,value)], [(subj,rec)]):
+            return False
+        self._wave_undo = None if undo else (rec, field, previous, list(value))
+        self.bads.setText(single.format_channels(rec.bads))
+        self.raw = self.ica = self.raw_ica = self._sig = None
+        self.component_maps.clear()
+        self.work_tabs.setTabEnabled(1, False)
+        self.view.reset()
+        self._update_steps()
+        action = "已撤销上次标记" if undo else "标记已保存"
+        self.ctx.statusBar().showMessage(f"{rec.id} · {action}", 4000)
+        return True
+
+    def _mark_wave_channel(self, name):
+        cur = self._current()
+        if cur and name in self.record_wave.plot.names:
+            bads = cur[1].bads
+            self._write_wave_marks("bads", [ch for ch in bads if ch != name] if name in bads else [*bads, name])
+
+    def _mark_wave_segment(self, start, end):
+        cur = self._current()
+        if cur and 0 <= start < end <= self.record_wave.duration + 1e-9:
+            rows = cur[1].bad_segments
+            if not any(abs(a-start) < 1e-9 and abs(b-end) < 1e-9 for a,b,_ in rows):
+                self._write_wave_marks("bad_segments", sorted([*rows, [start,end,"手动"]]))
+
+    def _undo_wave_mark(self):
+        cur = self._current()
+        if cur and self._undo_matches(cur[1]):
+            _, field, previous, _ = self._wave_undo
+            self._write_wave_marks(field, previous, undo=True)
 
     def _update_step_hint(self, *_):
         cur = self._current()
@@ -562,12 +818,15 @@ class PreprocessPage(BasePage):
         source = self.step_source.currentData()
         if not cur:
             self.run_step_btn.setEnabled(False)
+            self.step_settings_btn.setEnabled(False)
             self.step_hint.setText("导入连续记录后即可单步处理。")
             return
+        self.step_settings_btn.setEnabled(True)
         rec = cur[1]
         valid = pj.has_continuous_result(self.project, rec)
         history = rec.step_history
         self.run_step_btn.setEnabled(source != "current" or (valid and step != "通道"))
+        self.focus_run.setEnabled(self.run_step_btn.isEnabled())
         if step == "通道" and source == "current":
             message = "通道选择从原始记录读取，请将输入切换为原始记录或自动接续。"
         elif source == "current" and not valid:
@@ -582,7 +841,7 @@ class PreprocessPage(BasePage):
             message = "输入为当前保存的连续数据。" if source == "current" else "输入为原始记录。"
         if history:
             message += " 已运行：" + " → ".join(item["step"] for item in history) + "。"
-        self.step_hint.setText(message)
+        self.step_hint.setText(f"{STEP_GUIDANCE[step]} {message}")
 
     def edit_order(self):
         if not self.need_project(need_done=False):
@@ -825,7 +1084,7 @@ class PreprocessPage(BasePage):
             self._save_manual_settings()
         return self.ctx.runner.run("读取可选" + purpose, read, show)
 
-    def detect_bads(self):
+    def detect_bads(self, *, waveform=False):
         cur = self._need_rec()
         if cur is None:
             return
@@ -838,12 +1097,25 @@ class PreprocessPage(BasePage):
 
         def work():
             raw, _ = pj.open_raw(s, r, pipe, log=log)
-            raw.info["bads"] = []
-            pj.filter_raw(raw, pipe, log=log, interpolate=False, stop_before='坏道插值')
-            return pj.suggest_bads(raw)
+            try:
+                raw.info["bads"] = []
+                pj.filter_raw(raw, pipe, log=log, interpolate=False, stop_before='坏道插值')
+                return pj.suggest_bads(raw)
+            finally:
+                raw.close()
 
         def done(sug):
             if not self._still_selected(project, r, sig):
+                return
+            if waveform:
+                if not sug:
+                    self.ctx.statusBar().showMessage(f"{r.id} · 没有发现明显坏导", 6000)
+                    return
+                names = list(sug)
+                dialog = ChannelPicker(self, "复核坏导候选", "勾选要加入坏导清单的电极。", names,
+                                       ["eeg"] * len(names), names, sug)
+                if dialog.exec() and self._still_selected(project, r, sig):
+                    self._write_wave_marks("bads", list(dict.fromkeys([*r.bads, *dialog.selected_names()])))
                 return
             res = analysis.Result("预处理", f"{r.id} · 坏导检测")
             if sug:
@@ -1234,8 +1506,8 @@ class PreprocessPage(BasePage):
             log("设置或坏导在载入后改过，按新设置重新读取处理")
 
         def work():
-            out = pj.preprocess_recording(proj, s, r, raw=raw, ica=ica, log=log)
-            return self._clean_result(r, out)
+            with pj.preprocess_recording(proj, s, r, raw=raw, ica=ica, log=log) as out:
+                return self._clean_result(r, out)
 
         def done(res):
             self._after(f"{r.id} 预处理完成")
@@ -1263,21 +1535,15 @@ class PreprocessPage(BasePage):
             todo = allr
 
         def work():
-            rows, failed = [], []
-            for i, (s, r) in enumerate(todo):
-                log(f"—— 批量处理 {i + 1}/{len(todo)}：{r.id}")
-                try:
-                    out = pj.preprocess_recording(proj, s, r, log=log)
-                    rows.append([s.name, r.condition or "—", str(len(out.ch_names)), ", ".join(r.bads) or "—",
-                                 "、".join(f"IC-{i:03d}" for i in r.processed_ica["exclude"]) or "无"])
-                except Exception as e:  # noqa: BLE001
-                    failed.append(r.id)
-                    rows.append([s.name, r.condition or "—", "失败", str(e)[:60], ""])
-                    log(f"{r.id} 失败：{e}")
-                proj.save()
+            from threading import Event
+            from ..core.batch_preprocess import run_batch
+            result_file = run_batch(proj, [r.id for _, r in todo], lambda *_: None, Event(), log)
+            jobs = json.loads(result_file.read_text(encoding="utf-8"))["jobs"]
+            failed = [j["record"] for j in jobs if j["status"] != "完成"]
+            rows = [[j[k] for k in ("subject", "record", "status", "detail", "output")] for j in jobs]
             res = analysis.Result("预处理", f"批量预处理 · {len(todo)} 条记录")
             res.metrics = [("成功", str(len(todo) - len(failed)), ""), ("失败", str(len(failed)), ", ".join(failed))]
-            res.table = (["被试", "条件", "脑电通道", "坏导", "ICA 去除"], rows)
+            res.table = (["被试", "记录", "状态", "详情", "保存位置"], rows)
             res.table_title = "各记录处理结果"
             res.notes = ["坏导只用了你标记过的。没标记的记录可以逐个点「自动检测坏导」后重新处理。"]
             return res

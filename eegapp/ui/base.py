@@ -1,4 +1,5 @@
 """页面工作区：在结果与分组设置之间切换，共用当前记录和运行操作。"""
+import os
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QMessageBox, QScrollArea, QVBoxLayout, QWidget, QFrame, QStackedWidget, QFormLayout
 
@@ -181,17 +182,24 @@ def scope_combo():
     return c
 
 
-def refresh_scope(cb, project):
+def refresh_scope(cb, project, *, include_records=False):
     cur = cb.currentData()
+    rid = cb.currentData(Qt.UserRole + 1)
     cb.blockSignals(True)
     cb.clear()
     if project is not None:
         done = project.done_subjects()
-        if len(done) > 1:
+        available = [s for s in done if os.path.isfile(project.path(s.epochs_file))] if include_records else done
+        if len(done) > 1 and len(available) == len(done):
             cb.addItem(f"全组（{len(done)} 人）", GROUP)
-        for s in done:
+        for s in available:
             cb.addItem(f"单个被试 · {s.name}", s.name)
-    i = cb.findData(cur)
+        if include_records:
+            for s, rec in project.recordings():
+                if len(s.recordings) > 1 and rec.record_epochs_file and os.path.isfile(project.path(rec.record_epochs_file)):
+                    cb.addItem(f"单条记录 · {rec.id}", s.name)
+                    cb.setItemData(cb.count()-1, rec.id, Qt.UserRole + 1)
+    i = cb.findData(rid, Qt.UserRole + 1) if rid else cb.findData(cur)
     cb.setCurrentIndex(i if i >= 0 else 0)
     cb.blockSignals(False)
 

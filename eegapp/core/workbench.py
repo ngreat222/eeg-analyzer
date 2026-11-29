@@ -605,10 +605,13 @@ def requested_page(question, pages):
 def local_page_request(model, question, pages):
     fields = {"action":{"type":"string","enum":["open"]}, "target":{"type":"string","enum":list(pages)}}
     schema = {"type":"object", "properties":fields, "required":list(fields), "additionalProperties":False}
-    return {"model":model, "stream":False, "max_tokens":80,
+    body = {"model":model, "stream":False, "max_tokens":512,
             "messages":[{"role":"system","content":"根据用户原话选择要打开的一个 BIAP 页面。页面编号及名称：" +
                          json.dumps(pages, ensure_ascii=False)}, {"role":"user","content":question}],
             "response_format":{"type":"json_schema","json_schema":{"name":"open_page","strict":True,"schema":schema}}}
+    if "qwen3" in model.lower():
+        body["messages"][0]["content"] += "\n/no_think"
+    return body
 
 
 def explicit_numeric_parameters(question):
@@ -852,11 +855,6 @@ def discuss(state, refs, history, question, key, provider="DeepSeek", model=None
     messages.append({"role":"user","content":[{"type":"text","text":prompt},*images] if images else prompt})
     default_url, default_model, _ = PROVIDERS[provider]
     url = (endpoint or default_url).rstrip("/") + "/chat/completions"
-    headers = {"Content-Type":"application/json"}
-    if key:
-        headers["Authorization"] = "Bearer " + key
-    if provider == "Claude" and os.environ.get("ANTHROPIC_WORKSPACE_ID"):
-        headers["anthropic-workspace-id"] = os.environ["ANTHROPIC_WORKSPACE_ID"]
     proposals, trace = [], []
     checkpoint = state.get("workflow_resume")
     running = bool(checkpoint)
@@ -951,7 +949,11 @@ def discuss(state, refs, history, question, key, provider="DeepSeek", model=None
             if workflow_images:
                 last_message = body["messages"][-1]
                 last_message["content"] = [{"type":"text","text":last_message["content"]}, *workflow_images]
-        req = Request(url, data=json.dumps(body).encode(), headers=headers)
+        req = Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        if key:
+            req.add_unredirected_header("Authorization", "Bearer " + key)
+        if provider == "Claude" and os.environ.get("ANTHROPIC_WORKSPACE_ID"):
+            req.add_unredirected_header("anthropic-workspace-id", os.environ["ANTHROPIC_WORKSPACE_ID"])
         # Retry this inference only. Earlier tool results stay in messages and
         # earlier local operations, including approved edits, are never replayed.
         try:

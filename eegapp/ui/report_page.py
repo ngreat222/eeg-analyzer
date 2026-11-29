@@ -101,15 +101,17 @@ class ReportPage(BasePage):
         self.project_results.hide()
         self.last_export = btn("打开上次导出", self.open_last_export, "ghost", "mdi6.file-find-outline")
         self.last_export.hide()
-        self.clear_button = btn("清空", self.clear, "ghost", "mdi6.broom")
-        bar = hbox(btn("导出报告", self.export, "primary", "mdi6.file-export-outline"),
+        self.clear_button = btn("清空本次结果", self.clear, "ghost", "mdi6.broom")
+        self.export_button = btn("导出报告", self.export, "primary", "mdi6.file-export-outline")
+        bar = hbox(self.export_button,
                    self.last_export, self.project_results, self.clear_button, "stretch")
         self.body.addLayout(bar)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.empty = EmptyState("mdi6.file-chart-outline", "当前会话还没有分析结果",
-                                "到 ERP、时频、解码或 RSA 页运行一次分析，结果会自动出现在这里。")
+                                "运行分析后，可以在这里合并导出图表和数据。",
+                                [btn("打开分析", lambda: self.ctx.open_analysis())])
         self.scroll.setWidget(self.empty)
         self.body.addWidget(self.scroll, 1)
 
@@ -125,6 +127,8 @@ class ReportPage(BasePage):
         self.displayed_items = list(items)
         self.record_name = record_name
         self.workflow_project = self.project if record_name is not None else None
+        self.export_button.setEnabled(bool(self.displayed_items))
+        self.clear_button.setEnabled(bool(self.displayed_items))
         self.project_results.setVisible(record_name is not None)
         self.clear_button.setVisible(record_name is None)
         old = self.scroll.takeWidget()
@@ -194,7 +198,10 @@ class ReportPage(BasePage):
             QMessageBox.information(self, "打开报告", f"请用浏览器打开这个文件：\n{path}")
 
     def export(self):
-        items = list(self.displayed_items)
+        name = self.record_name or (self.project.name if self.project else "脑电分析")
+        self.export_items(list(self.displayed_items), name)
+
+    def export_items(self, items, name):
         if not items:
             QMessageBox.information(self, "报告", "还没有分析结果。")
             return
@@ -203,7 +210,6 @@ class ReportPage(BasePage):
         if not folder:
             return
         project = self.project
-        name = self.record_name or (project.name if project else "脑电分析")
         def done(path):
             self.remember_export(project, path)
             self._done(path)

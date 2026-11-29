@@ -1,10 +1,10 @@
-"""主窗口：左侧图标导航，按分析流程排列：项目 → 预处理 → ERP / 时频 / 解码 / RSA → 报告。"""
+"""BIAP's preparation, research analysis, and assistant workspaces."""
 import os
 from datetime import datetime
 
 from PySide6.QtCore import QSettings, QSize, Qt
 from PySide6.QtGui import QAction, QTextCursor
-from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QToolButton,
                                QMessageBox, QPlainTextEdit, QProgressBar, QStackedWidget,
                                QVBoxLayout, QWidget, QSizePolicy, QScrollArea, QSplitter, QToolBar)
 
@@ -13,24 +13,34 @@ from ..core import project as pj
 from .. import theme
 from ..theme import C
 from .analysis_pages import DecodePage, ERPPage, RSAPage, TFRPage
+from .batch_analysis import BatchAnalysisPage
+from .batch_preprocess import BatchPreprocessPage
+from .cnn_page import CNNPage
 from .common import LOG, TaskRunner, log
 from .events_page import EventsPage
 from .preprocess_page import PreprocessPage
 from .project_page import ProjectPage, ask_project_name
 from .report_page import ReportPage
-from .workspace_surface import WorkspaceCanvas
 from .widgets import btn, icon, label
+from .workspace_surface import WorkspaceCanvas
 
 NAV = [("项目", "mdi6.folder-multiple-outline", ProjectPage),
        ("预处理", "mdi6.tune-variant", PreprocessPage),
+       ("批量预处理", "mdi6.playlist-check", BatchPreprocessPage),
        ("事件", "mdi6.map-marker-path", EventsPage),
        ("ERP", "mdi6.sine-wave", ERPPage),
        ("时频", "mdi6.chart-bell-curve-cumulative", TFRPage),
        ("解码", "mdi6.brain", DecodePage),
        ("RSA", "mdi6.dots-grid", RSAPage),
+       ("批量分析", "mdi6.playlist-play", BatchAnalysisPage),
+       ("CNN", "mdi6.brain", CNNPage),
        ("报告", "mdi6.file-chart-outline", ReportPage)]
-NAV_TEXT = {"项目":"项目总览", "事件":"事件与分段", "ERP":"事件相关电位", "时频":"时频与频谱", "解码":"解码与反向编码", "RSA":"表征相似性", "报告":"分析报告"}
-NAV_GROUPS = {"项目": "数据", "ERP": "分析", "报告": "输出"}
+NAV_TEXT = {"项目":"项目与数据", "预处理":"处理当前记录", "事件":"事件与分段", "ERP":"事件相关电位（ERP）", "时频":"时频与频谱", "RSA":"表征相似性（RSA）", "报告":"结果与导出", "逐时间点解码":"逐时间点分类", "跨时间泛化":"跨时间泛化", "反向编码模型 IEM":"反向编码（IEM）"}
+AREA_TITLES = {"prepare": "数据预处理区", "analysis": "数据分析区", "ai": "人工智能算法区"}
+NAV_TEXT.update({"批量预处理":"批量预处理", "批量分析":"批量分析", "CNN":"卷积神经网络（CNN）"})
+PREP_PAGES = ("项目", "预处理", "批量预处理", "事件")
+ANALYSIS_METHODS = ("ERP", "时频", "RSA", *DecodePage.METHODS)
+BATCH_PAGES = ("批量分析", "批量预处理")
 
 PROJECTS_ROOT = os.path.join(os.path.expanduser("~"), "Documents", "脑电分析项目")
 
@@ -56,6 +66,10 @@ class MainWindow(QMainWindow):
         # 样式只加在主窗口上（对话框是它的子窗口，会继承）；MNE 的波形浏览器有自己的主题，不能被它影响
         self.setStyleSheet(theme.QSS + _check_qss())
         self.project = None
+        self.area = "prepare"
+        self.last_prepare = "项目"
+        self.last_analysis = "ERP"
+        self.last_method = "ERP"
         self.navigation_visit = 0
         self.reports = []
         self._project_reports = {}
@@ -73,27 +87,35 @@ class MainWindow(QMainWindow):
                                 f"color:{C['text2']};padding:8px 14px;}}")
         self.logw.hide()
         central = WorkspaceCanvas()
+        central.set_overview(False)
+        self.canvas = central
         root = QHBoxLayout(central)
-        root.setContentsMargins(12, 8, 12, 12)
-        root.setSpacing(0)
-        root.addWidget(self._rail())
+        root.setContentsMargins(10, 7, 10, 8)
+        root.setSpacing(8)
+        rail_scroll = QScrollArea()
+        rail_scroll.setFrameShape(QScrollArea.NoFrame)
+        rail_scroll.setWidgetResizable(True)
+        rail_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        rail_scroll.setFixedWidth(217)
+        rail_scroll.setWidget(self._rail())
+        root.addWidget(rail_scroll)
         right = QWidget()
         right.setObjectName("Main")
         rl = QVBoxLayout(right)
-        rl.setContentsMargins(4, 0, 0, 0)
+        rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(0)
         self.stack = QStackedWidget()
         rl.addWidget(self.stack, 1)
         rl.addWidget(self.logw)
-        root.addWidget(right, 1)
         self.panels = QSplitter(Qt.Horizontal)
         self.panels.setChildrenCollapsible(False)
         self.work_area = QScrollArea()
         self.work_area.setFrameShape(QScrollArea.NoFrame)
         self.work_area.setWidgetResizable(True)
-        self.work_area.setWidget(central)
+        self.work_area.setWidget(right)
         self.panels.addWidget(self.work_area)
-        self.setCentralWidget(self.panels)
+        root.addWidget(self.panels, 1)
+        self.setCentralWidget(central)
         self.assistant = None
         self.project_sources = None
         bar = QToolBar("视图",self)
@@ -106,18 +128,29 @@ class MainWindow(QMainWindow):
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         bar.addWidget(spacer)
-        work_action = bar.addAction(icon("mdi6.view-dashboard-outline", C["text2"]), "工作窗口")
+        views = QToolButton()
+        views.setText("视图")
+        views.setAccessibleName("工作窗口与 AI 助手视图")
+        views.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(views)
+        views.setMenu(menu)
+        bar.addWidget(views)
+        work_action = menu.addAction("显示工作窗口")
         self.work_action = work_action
+        self.addAction(work_action)
         work_action.setCheckable(True)
         work_action.setChecked(True)
         work_action.setShortcut("Ctrl+1")
         work_action.setToolTip("显示或隐藏工作窗口（Ctrl+1）")
-        work_action.toggled.connect(self.work_area.setVisible)
-        self.ai_action = bar.addAction(icon("mdi6.message-text-outline", C["text2"]), "AI 助手")
+        work_action.toggled.connect(self.toggle_work)
+        self.ai_action = QAction(icon("mdi6.message-text-outline", C["text2"]), "AI 助手", self)
         self.ai_action.setCheckable(True)
         self.ai_action.setShortcut("Ctrl+2")
         self.ai_action.setToolTip("显示或隐藏 AI 助手（Ctrl+2）")
         self.ai_action.toggled.connect(self.toggle_assistant)
+        bar.addAction(self.ai_action)
+        self.assistant_button = bar.widgetForAction(self.ai_action)
+        self.assistant_button.setAccessibleName("AI 助手")
         self.sources_action = QAction("项目引用", self)
         self.sources_action.setShortcut("Ctrl+3")
         self.addAction(self.sources_action)
@@ -128,6 +161,7 @@ class MainWindow(QMainWindow):
             page = cls(self)
             self.pages[name] = page
             self.stack.addWidget(page)
+        self.pages["解码"].method.currentTextChanged.connect(self._algorithm_changed)
 
         from .project_bridge import analysis_values
         self.analysis_defaults=analysis_values(self)
@@ -172,13 +206,27 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self,"打开 AI 助手",str(exc))
                 return
             self.panels.addWidget(self.assistant)
-            self.panels.setSizes([max(500, self.width()-440),440])
+            width = self.panels.width()
+            assistant_width = min(860, max(400, int(width * .57)))
+            self.panels.setSizes([max(320, width - assistant_width), assistant_width])
         if self.assistant is not None:
             if not visible:
                 self.sources_action.setChecked(False)
             self.assistant.setVisible(visible)
             if visible:
                 self.assistant.edit.setFocus()
+        if not visible and not self.work_action.isChecked():
+            self.work_action.setChecked(True)
+
+    def toggle_work(self, visible):
+        if not visible and not self.ai_action.isChecked():
+            self.ai_action.setChecked(True)
+            if not self.ai_action.isChecked():
+                self.work_action.setChecked(True)
+                return
+        self.work_area.setVisible(visible)
+        if self.pages:
+            self.show_area(self.work_zone())
 
     def discuss_quality(self, summary):
         self.ai_action.setChecked(True)
@@ -189,7 +237,6 @@ class MainWindow(QMainWindow):
     def _rail(self):
         rail = QWidget()
         rail.setObjectName("Rail")
-        rail.setFixedWidth(180)
         lay = QVBoxLayout(rail)
         lay.setContentsMargins(12, 16, 12, 12)
         lay.setSpacing(2)
@@ -209,7 +256,7 @@ class MainWindow(QMainWindow):
         lay.addSpacing(14)
         nb = self._rail_btn("新建项目", "mdi6.plus")
         nb.clicked.connect(self.new_project)
-        nb.setIcon(icon("mdi6.plus","#344423"))
+        nb.setIcon(icon("mdi6.plus", C["text2"]))
         nb.setObjectName("NewProject")
         ob = self._rail_btn("打开项目", "mdi6.folder-open-outline")
         ob.clicked.connect(self.open_project)
@@ -221,30 +268,30 @@ class MainWindow(QMainWindow):
         self.nav = QButtonGroup(self)
         self.nav.setExclusive(True)
         self.nav_btns = {}
-        self.nav_sections = {}
-        self.nav_group_for = {}
-        for i, (name, ic, _) in enumerate(NAV):
-            if name in NAV_GROUPS:
-                group_name = NAV_GROUPS[name]
-                toggle = btn(group_name, None)
-                toggle.setProperty("kind", "sectionNav")
-                toggle.setCheckable(True)
-                toggle.clicked.connect(lambda enabled, group=group_name:
-                                       self.expand_navigation(group if enabled else None))
-                lay.addWidget(toggle)
-                group = QWidget()
-                links = QVBoxLayout(group)
-                links.setContentsMargins(6, 0, 0, 4)
-                links.setSpacing(2)
-                lay.addWidget(group)
-                self.nav_sections[group_name] = (toggle, group)
-            self.nav_group_for[name] = group_name
-            b = self._rail_btn(NAV_TEXT.get(name, name), ic)
-            b.setCheckable(True)
-            b.clicked.connect(lambda _=False, n=name: self.goto(n))
-            self.nav.addButton(b, i)
-            self.nav_btns[name] = b
-            links.addWidget(b)
+        self.area_buttons, self.area_links = {}, {}
+        areas = (("prepare", "mdi6.tune-variant", PREP_PAGES),
+                 ("analysis", "mdi6.chart-line", (*ANALYSIS_METHODS, "批量分析", "报告")),
+                 ("ai", "mdi6.brain", ("CNN",)))
+        for key, glyph, _ in areas:
+            switch = self._rail_btn(AREA_TITLES[key], glyph)
+            switch.setCheckable(True)
+            switch.clicked.connect(lambda _=False, area=key: self.enter_area(area))
+            lay.addWidget(switch)
+            self.area_buttons[key] = switch
+        lay.addSpacing(10)
+        for key, _, children in areas:
+            group = QWidget()
+            links = QVBoxLayout(group)
+            links.setContentsMargins(21, 0, 0, 5)
+            links.setSpacing(1)
+            self.area_links[key] = group
+            lay.addWidget(group)
+            for name in children:
+                b = btn(NAV_TEXT[name], lambda _=False, dest=name: self.open_work_page(dest), "nav")
+                b.setCheckable(True)
+                self.nav.addButton(b)
+                self.nav_btns[name] = b
+                links.addWidget(b)
         lay.addStretch(1)
         lay.addWidget(nb)
         lay.addWidget(ob)
@@ -259,7 +306,8 @@ class MainWindow(QMainWindow):
         tb.setCheckable(False)
         tb.clicked.connect(self.toggle_theme)
         lay.addWidget(tb)
-        self.workspace_buttons = (nb, ob, self.log_btn, tb)
+        self.project_buttons = (nb, ob)
+        self.workspace_buttons = (*self.project_buttons, self.log_btn, tb)
         self.update_button = self._rail_btn(f"检查更新 · {__version__}", "mdi6.update")
         self.update_button.setToolTip("查看版本和软件更新")
         lay.addWidget(self.update_button)
@@ -272,41 +320,138 @@ class MainWindow(QMainWindow):
         b.setIconSize(QSize(17, 17))
         return b
 
-    def expand_navigation(self, current):
-        for name, (toggle, group) in self.nav_sections.items():
-            active = name == current
-            toggle.setChecked(active)
-            toggle.setIcon(icon("mdi6.chevron-down" if active else "mdi6.chevron-right", C["muted"]))
-            group.setVisible(active)
+    def work_zone(self):
+        if self.stack.currentWidget() is self.pages["CNN"]:
+            return "ai"
+        return "prepare" if self.stack.currentWidget() in (self.pages[k] for k in PREP_PAGES) else "analysis"
+
+    def _algorithm_changed(self, method):
+        if method in DecodePage.METHODS and self.stack.currentWidget() is self.pages["解码"]:
+            self.last_method = self.last_analysis = method
+            self.show_area("analysis")
+
+    def show_area(self, area):
+        self.area = area
+        for key, button in self.area_buttons.items():
+            button.setChecked(key == area)
+            self.area_links[key].setVisible(key == area)
+        page = self.stack.currentWidget()
+        name = next(k for k, p in self.pages.items() if p is page)
+        if name == "解码":
+            name = page.method.currentText()
+        self.nav_btns[name].setChecked(True)
+        self.location.setText(AREA_TITLES[area] + "    /    " + NAV_TEXT[name]
+                              if self.work_action.isChecked() else "AI 助手")
+
+    def enter_area(self, area):
+        if area == "prepare":
+            self.open_work_page(self.last_prepare)
+        elif area == "ai":
+            self.open_work_page("CNN")
+        else:
+            self.open_work_page(self.last_analysis)
+
+    def show_work(self):
+        if not self.work_action.isChecked():
+            self.work_action.setChecked(True)
+            self.ai_action.setChecked(False)
+
+    def open_work_page(self, name):
+        if name in ANALYSIS_METHODS or name == "CNN":
+            self.open_analysis(name)
+            return
+        self.show_work()
+        if self.stack.currentWidget() is self.pages[name]:
+            self.show_area(self.work_zone())
+            return
+        self.goto(name)
+
+    def open_analysis(self, method=None, *, subject=None, record_id=None):
+        self.show_work()
+        current = self.stack.currentWidget()
+        method = method or self.last_method
+        key = "解码" if method in DecodePage.METHODS else method
+        if subject is None and record_id is None:
+            if current is self.pages["报告"]:
+                previous = self.pages["解码" if self.last_method in DecodePage.METHODS else self.last_method]
+                if getattr(previous, "_bound_project", None) is self.project:
+                    current = previous
+            if hasattr(current, "navigation_scope"):
+                subject, record_id = current.navigation_scope()
+            elif hasattr(current, "recs"):
+                record_id = current.recs.currentData()
+            elif current is self.pages["项目"]:
+                rows = current._selected()
+                if len(rows) == 1:
+                    owner, rec = rows[0]
+                    if rec is not None:
+                        record_id = rec.id
+                    else:
+                        subject = owner.name
+        page = self.pages[key]
+        if subject is not None or record_id is not None:
+            page.request_scope(subject, record_id)
+        if not self.goto(key):
+            return
+        if key == "解码":
+            page.select_method(method)
+            self._algorithm_changed(method)
 
     def goto(self, name, subject=None):
+        current = self.stack.currentWidget()
+        if self.runner.busy and current is not self.pages[name] and getattr(current, "active", False) and current in (self.pages[k] for k in BATCH_PAGES):
+            self.statusBar().showMessage("批次进行中，可以在当前页停止后续任务。", 4000)
+            return False
+        if not self.commit_focused_input():
+            self.show_area(self.work_zone())
+            return False
         self.navigation_visit += 1
-        self.commit_focused_input()
         page = self.pages[name]
-        self.expand_navigation(self.nav_group_for[name])
-        self.location.setText("BIAP 工作台    /    " + NAV_TEXT.get(name, name))
-        self.work_area.widget().set_overview(name == "项目")
+        if subject is None and name in ("预处理", "事件"):
+            current = self.stack.currentWidget()
+            if current is not page and current in (self.pages["事件"], self.pages["预处理"]):
+                subject = current.recs.currentData()
+            elif current is self.pages["项目"]:
+                rows = current._selected()
+                if len(rows) == 1 and rows[0][1]:
+                    subject = rows[0][1].id
+        if name in PREP_PAGES:
+            self.last_prepare = name
+        elif name in ANALYSIS_METHODS:
+            self.last_method = self.last_analysis = name
+        elif name == "批量分析":
+            self.last_analysis = name
+        elif name == "解码":
+            self.last_method = self.last_analysis = page.method.currentText()
+        elif name == "CNN":
+            self.last_method = "CNN"
         self.stack.setCurrentWidget(page)
-        self.nav_btns[name].setChecked(True)
+        self.show_area(self.work_zone())
         if subject is not None and hasattr(page, "on_show"):
             page.on_show(subject=subject)
         else:
             page.on_show()
+        return True
 
     # ------------------------------------------------------------ 项目
     def commit_focused_input(self):
+        page = self.stack.currentWidget()
+        if isinstance(page, PreprocessPage) and not page.commit_inline():
+            return False
         editor = QApplication.focusWidget()
         if isinstance(editor, (QLineEdit, QAbstractSpinBox)) and self.stack.isAncestorOf(editor):
             editor.clearFocus()
+        return True
 
     def set_project(self, p, quiet=False):
         if self.runner.busy and p is not self.project:
             QMessageBox.information(self, "计算进行中", "当前步骤结束后可以切换项目。")
             return
         if p is not self.project:
-            self.commit_focused_input()
-            if not self.finish_mark_editors():
+            if not self.commit_focused_input() or not self.finish_mark_editors():
                 return
+            self.last_prepare = "项目"
+            self.last_method = self.last_analysis = "ERP"
             for viewer in list(self._windows):
                 viewer.close()
             page = self.pages["预处理"]
@@ -332,8 +477,10 @@ class MainWindow(QMainWindow):
         if p:
             self.proj_name.setText(p.name)
             self.proj_name.setToolTip(p.folder)
-            self.status.setText(f"{p.name}　 ·　 {len(p.done_subjects())} / {len(p.subjects)} 名被试可分析")
+            self.status.setText(f"{p.name}　 ·　 {len(p.subjects)} 名被试")
             self.status.setToolTip(p.folder)
+        if self.assistant is not None:
+            self.assistant.queue_work_update()
 
     def project_changed(self, msg=""):
         if self.project:
@@ -388,7 +535,8 @@ class MainWindow(QMainWindow):
 
     def save_project(self):
         if self.project:
-            self.commit_focused_input()
+            if not self.commit_focused_input():
+                return
             if not self.finish_mark_editors():
                 return
             try:
@@ -410,7 +558,7 @@ class MainWindow(QMainWindow):
                                    QMessageBox.information(
                                        self, "演示项目", "已生成 10 名被试的合成数据（模拟信号，不是真实数据）。\n\n"
                                        "包含 First / Repetition 两个条件和 8 类“朝向”标签，"
-                                       "可以直接去 ERP、时频、解码、RSA 页试试。")))
+                                       "打开「数据分析区」，从左侧选一种分析方法即可开始。")))
 
     def toggle_theme(self):
         new = "dark" if theme.MODE == "light" else "light"
@@ -467,8 +615,9 @@ class MainWindow(QMainWindow):
             self.status.setText(msg[:160])
 
     def _busy(self, busy, title):
-        self.stack.currentWidget().setEnabled(not busy)
-        for b in self.nav_btns.values():
+        batch_running = title in BATCH_PAGES and self.stack.currentWidget() is self.pages[title]
+        self.stack.setEnabled(not busy or batch_running)
+        for b in (*self.nav_btns.values(), *self.area_buttons.values(), *self.project_buttons):
             b.setEnabled(not busy)
         self.progress.setVisible(busy)
         if busy:
@@ -486,8 +635,7 @@ class MainWindow(QMainWindow):
         if self.runner.busy and QMessageBox.question(self, "还在计算", "还有计算没完成，确定退出吗？") != QMessageBox.Yes:
             e.ignore()
             return
-        self.commit_focused_input()
-        if not self.finish_mark_editors():
+        if not self.commit_focused_input() or not self.finish_mark_editors():
             e.ignore()
             return
         if self.project:

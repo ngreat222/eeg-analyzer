@@ -8,7 +8,7 @@ from copy import deepcopy
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import (QAbstractTableModel, QEvent, QIODevice, QModelIndex, QSaveFile, QSettings, Qt, QThread, Signal)
+from PySide6.QtCore import (QAbstractTableModel, QEvent, QIODevice, QModelIndex, QSaveFile, QSettings, QSignalBlocker, Qt, QThread, QTimer, Signal)
 from PySide6.QtGui import QDrag, QIcon, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox, QFileDialog,
     QFrame, QComboBox, QFormLayout, QMenu, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
@@ -16,8 +16,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDial
     QSizePolicy, QTextBrowser, QVBoxLayout, QWidget)
 
 from eegapp import theme
-from eegapp.core import workbench as engine, attachments
+from eegapp.core import workbench as engine, attachments, credentials
 from .chat_transcript import ChatTranscript
+from .assistant_inspector import Inspector
 from . import project_bridge as bridge
 
 MIME = "application/x-biap-reference"
@@ -37,10 +38,26 @@ def display(obj):
     return json.dumps(obj, ensure_ascii=False, indent=2)
 
 
+def step_subset(proposal, fields, before=None):
+    before = proposal["before"] if before is None else before
+    after = deepcopy(before)
+    for key in fields:
+        after["params"][key] = proposal["after"]["params"][key]
+    return dict(proposal, before=before, after=after, base=engine.stamp(before), fields=fields)
+
+
+def parameter_text(value):
+    if isinstance(value, bool):
+        return "开启" if value else "关闭"
+    if isinstance(value, list):
+        return "、".join(map(str, value)) or "无"
+    return str(value)
+
+
 def panel():
     w = QWidget()
     layout = QVBoxLayout(w)
-    layout.setContentsMargins(16, 14, 16, 14)
+    layout.setContentsMargins(12, 10, 12, 10)
     layout.setSpacing(8)
     return w, layout
 
@@ -188,6 +205,7 @@ class Worker(QThread):
         self.started_tools = False
         self.partial_result = ([], [])
         self.retry_cancel = None
+        self.reported_objects = set(args[1])
 
     def run(self):
         def notify(event):
@@ -210,6 +228,7 @@ class Studio(QMainWindow):
         self.host = host
         self.bound = host.project if host else None
         self.event_refs = {}
+        self.record_sources = {}
         self.files = {}
         self.ica_dirs = []
         self.state = bridge.session_state(host) if self.bound else json.loads(path.read_text(encoding="utf8")) if path.exists() else engine.initial_state()
@@ -220,6 +239,8 @@ class Studio(QMainWindow):
         self.desktop = None
         self.review_links = []
         self.trace = []
+        self.sessions = {}
+        self.session_id = 0
         self.prefs = QSettings("EEGAnalyzer","Assistant")
         self.provider = self.prefs.value("provider", "DeepSeek")
         if self.provider not in engine.PROVIDERS:
@@ -250,8 +271,16 @@ class Studio(QMainWindow):
         center.setObjectName("ChatPane")
         self.setCentralWidget(center)
         head = QHBoxLayout()
-        head.addWidget(self.heading("AI 助手"))
-        head.addStretch()
+        self.threads = QComboBox()
+        self.threads.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.threads.setMinimumContentsLength(4)
+        self.threads.setToolTip("切换本项目的对话")
+        self.threads.addItem("新对话", self.session_id)
+        head.addWidget(self.threads, 1)
+        add_chat = button("＋", self.new_conversation)
+        add_chat.setAccessibleName("新对话")
+        add_chat.setToolTip("新对话")
+        head.addWidget(add_chat)
         self.models_button = button("选择模型", self.configure)
         head.addWidget(self.models_button)
         more = QPushButton("更多")
@@ -261,7 +290,7 @@ class Studio(QMainWindow):
             menu.addAction("核对已保存参数", self.show_saved_parameters)
         if sys.platform == "win32":
             menu.addAction("授权操作其他软件窗口…", self.choose_desktop)
-        menu.addAction("新对话", self.reset_chat)
+        menu.addAction("新对话", self.new_conversation)
         menu.addAction("试试看（离线示例）", self.demo)
         menu.addAction("查看本次工具记录", lambda: self.inspect("工具记录", self.trace))
         menu.addAction("撤销上一次修改", self.revert)
@@ -278,26 +307,35 @@ class Studio(QMainWindow):
         lay.addWidget(self.workflow_bar)
         self.workflow_bar.hide()
 
-        self.middle = QStackedWidget()
-        lay.addWidget(self.middle, 1)
-        conversation = QWidget()
+        self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        lay.addWidget(self.splitter, 1)
+        self.conversation = QWidget()
+        self.conversation.setMinimumWidth(0)
+        conversation = self.conversation
         messages = QVBoxLayout(conversation)
+        self.message_layout = messages
         messages.setContentsMargins(0, 0, 0, 0)
-        self.middle.addWidget(conversation)
+        self.splitter.addWidget(conversation)
         self.library = QTabWidget()
+        self.referenced = QListWidget()
+        self.referenced.itemClicked.connect(lambda item: self.open_reference(*item.data(USER)))
+        self.library.addTab(self.referenced, "本轮引用")
         if host:
             from .project_sources import ProjectSources
             host.project_sources = ProjectSources(host)
             self.library.addTab(host.project_sources, "项目素材")
         self.library.addTab(left, "流程与工作表")
-        self.middle.addWidget(self.library)
-        self.welcome = QLabel("想讨论什么？")
+        self.welcome = QLabel("BIAP 助手\n\n把当前记录、分析步骤或文件拖到下方开始对话。")
+        self.welcome.setWordWrap(True)
         self.welcome.setAlignment(Qt.AlignCenter)
         self.welcome.setObjectName("welcome")
         messages.addWidget(self.welcome, 1)
         self.chat = ChatTranscript()
         self.chat.hide()
         messages.addWidget(self.chat, 3)
+        self.workspace_button = button("工作窗口", lambda: self.open_inspector(1))
+        self.workspace_button.setToolTip("查看当前记录的波形与已保存参数")
 
         box = QFrame()
         box.setObjectName("composer")
@@ -328,31 +366,53 @@ class Studio(QMainWindow):
         self.refs_button.setCheckable(True)
         row.addWidget(self.refs_button)
         row.addWidget(button("附件", self.choose_files))
+        row.addWidget(self.workspace_button)
         row.addStretch()
         self.send = button("发送  ↑", self.submit, True)
         row.addWidget(self.send)
         compose.addLayout(row)
-        lay.addWidget(box)
+        messages.addWidget(box)
         for target in (self.chat.viewport(), self.edit.viewport(), self.welcome, center, box, self.attachbar):
             target.setAcceptDrops(True)
             target.installEventFilter(self)
 
-        self.review = QDialog(self)
-        self.review.setWindowTitle("看看这次的建议")
-        self.review.resize(800, 580)
+        self.review = QWidget()
         lay = QVBoxLayout(self.review)
+        lay.setContentsMargins(2, 4, 2, 2)
+        self.review_title = QLabel("本轮还没有待采用的建议")
+        self.review_title.setWordWrap(True)
+        lay.addWidget(self.review_title)
         self.pending = QListWidget()
         self.pending.setMaximumHeight(140)
         self.pending.currentRowChanged.connect(self.preview)
+        self.pending.itemChanged.connect(self.select_proposal)
         lay.addWidget(self.pending)
         self.tabs = QTabWidget()
         lay.addWidget(self.tabs, 1)
         row = QHBoxLayout()
         row.addWidget(button("忽略这项", self.dismiss))
         row.addStretch()
-        row.addWidget(button("继续聊", self.review.hide))
+        row.addWidget(button("撤销上次", self.revert))
         row.addWidget(button("采用勾选项", self.accept, True))
         lay.addLayout(row)
+        self.inspector = Inspector(self, self.library, self.review)
+        self.splitter.addWidget(self.inspector)
+        self.splitter.setStretchFactor(0, 3)
+        self.splitter.setStretchFactor(1, 2)
+        self.inspector.hide()
+        if self.host:
+            self.work_timer = QTimer(self)
+            self.work_timer.setSingleShot(True)
+            self.work_timer.timeout.connect(self.refresh_visible_work)
+            self.host.stack.currentChanged.connect(self.queue_work_update)
+            self.host.pages["项目"].table.itemSelectionChanged.connect(self.queue_work_update)
+            for page in self.host.pages.values():
+                for attr in ("recs", "scope"):
+                    control = getattr(page, attr, None)
+                    if isinstance(control, QComboBox):
+                        control.currentIndexChanged.connect(self.queue_work_update)
+            self.host.runner.busy_changed.connect(self.queue_work_update)
+        self.threads.currentIndexChanged.connect(self.switch_conversation)
         self.flow.itemDoubleClicked.connect(lambda item: self.inspect("步骤参数", self.step(item.text())))
         self.allflow.itemDoubleClicked.connect(lambda _: self.attach(("flow","全部步骤")))
         self.tables.itemDoubleClicked.connect(lambda item: self.inspect(item.text(), self.state["tables"][item.text()], True))
@@ -364,25 +424,69 @@ class Studio(QMainWindow):
         if self.prefs.contains("provider"):
             self.models_button.setText(self.provider)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "splitter"):
+            direction = Qt.Horizontal if self.width() >= 680 else Qt.Vertical
+            if self.splitter.orientation() != direction:
+                self.splitter.setOrientation(direction)
+                self.size_inspector()
+            if hasattr(self, "workspace_button"):
+                self.workspace_button.setText("窗口" if self.width()<480 else "工作窗口")
+
+    def queue_work_update(self, *_):
+        if self.inspector.isVisible() and self.inspector.tabs.currentIndex() == 1:
+            self.work_timer.start(80)
+
+    def refresh_visible_work(self):
+        if self.inspector.isVisible() and self.inspector.tabs.currentIndex() == 1:
+            self.inspector.update_work()
+
+    def size_inspector(self):
+        wide = self.splitter.orientation() == Qt.Horizontal
+        extent = self.splitter.width() if wide else self.splitter.height()
+        self.splitter.setSizes([int(extent*.55), int(extent*.45)])
+
+    def open_inspector(self, index):
+        opening = self.inspector.isHidden()
+        self.inspector.show()
+        if index == 1 and self.inspector.tabs.currentIndex() == 1:
+            self.inspector.update_work()
+        self.inspector.tabs.setCurrentIndex(index)
+        if opening:
+            self.size_inspector()
+
+    def close_inspector(self):
+        if self.host and self.host.sources_action.isChecked():
+            self.host.sources_action.setChecked(False)
+        self.refs_button.setChecked(False)
+        self.inspector.hide()
+        self.edit.setFocus()
+
     def apply_theme(self):
         c = theme.C
         self.setStyleSheet(theme.QSS + f"""
-            QWidget#ChatPane {{background:{c['bg']};}}
-            QWidget#left {{background:{c['bg']};}}
+            QWidget#ChatPane {{background:{c['panel']};}}
+            QWidget#left {{background:{c['rail']};}}
             QLabel#heading {{font-size:15px;font-weight:600;}}
-            QLabel#welcome {{font-size:18px;color:{c['text2']};font-weight:600;}}
-            QTextBrowser {{border:0;border-radius:14px;background:{c['card']};font-size:14px;padding:10px;}}
-            QWidget#Transcript {{background:{c['bg']};}}
-            QFrame#UserBubble {{background:{c['soft']};border-radius:15px;}}
-            QFrame#ReplyBubble {{background:{c['card']};border:1px solid {c['line']};border-radius:15px;}}
+            QLabel#welcome {{font-size:16px;color:{c['text2']};font-weight:600;}}
+            QTextBrowser {{border:0;border-radius:6px;background:{c['card']};font-size:14px;padding:8px;}}
+            QWidget#Transcript {{background:{c['panel']};}}
+            QFrame#UserBubble {{background:{c['soft']};border-radius:10px;}}
+            QFrame#ReplyBubble {{background:{c['card']};border:1px solid {c['line']};border-radius:10px;}}
             QLabel#MessageAuthor {{color:{c['muted']};font-size:11px;font-weight:600;background:transparent;}}
             QTextBrowser#MessageBody {{background:transparent;color:{c['text']};border:0;padding:0;font-size:14px;}}
+            QFrame#UserBubble QLabel#MessageAuthor {{color:{c['on_soft']};}}
             QFrame#Activity {{background:transparent;border-left:2px solid {c['accent']};}}
             QPushButton#ActivityHeading {{background:transparent;border:0;text-align:left;color:{c['muted']};padding:3px 0;}}
             QPushButton#ReviewChanges {{background:{c['soft']};color:{c['on_soft']};border:0;padding:6px 12px;}}
-            QFrame#composer {{border:1px solid {c['line']};border-radius:17px;background:{c['field']};}}
+            QFrame#AssistantInspector {{background:{c['rail']};border:1px solid {c['line']};border-radius:10px;}}
+            QFrame#AssistantInspector QTabWidget::pane {{border:0;}}
+            QFrame#ChatReferences {{background:{c['card']};border:1px solid {c['line']};border-radius:10px;}}
+            QFrame#ChatReferences QPushButton {{text-align:left;}}
+            QFrame#composer {{border:1px solid {c['line']};border-radius:8px;background:{c['field']};}}
             QFrame#composer QPlainTextEdit {{border:0;padding:0;background:transparent;}}
-            QPushButton#primary {{background:{c['accent']};color:white;border-color:{c['accent']};}}
+            QPushButton#primary {{background:{c['accent']};color:{c['on_accent']};border-color:{c['accent']};}}
         """)
 
     def toggle_library(self, visible):
@@ -392,13 +496,17 @@ class Studio(QMainWindow):
             self.show_library(visible)
 
     def show_library(self, visible):
-        self.middle.setCurrentIndex(int(visible))
         self.refs_button.setChecked(visible)
-        self.refs_button.setText("返回对话" if visible else "引用项目")
-        if visible and self.host:
-            self.host.project_sources.fill()
-        elif not visible:
-            self.edit.setFocus()
+        if visible:
+            if self.host:
+                self.host.project_sources.fill()
+                self.library.setCurrentWidget(self.host.project_sources)
+            else:
+                self.library.setCurrentIndex(self.library.count()-1)
+            self.inspector.files.setCurrentIndex(0)
+            self.open_inspector(0)
+        elif self.inspector.tabs.currentIndex() == 0 and self.inspector.files.currentIndex() == 0:
+            self.inspector.hide()
 
     def stop_desktop(self):
         if self.desktop:
@@ -427,8 +535,24 @@ class Studio(QMainWindow):
         if self.worker is not None:
             self.worker.bound = object()
         self.toggle_library(False)
+        self.close_inspector()
+        self.inspector.cached_wave = None
+        self.inspector.files.setCurrentIndex(0)
+        if self.inspector.files.count() > 1:
+            old_preview = self.inspector.files.widget(1)
+            self.inspector.files.removeWidget(old_preview)
+            old_preview.deleteLater()
+        for session in self.sessions.values():
+            if session["chat"] is not self.chat:
+                session["chat"].deleteLater()
+        self.sessions.clear()
+        self.session_id = 0
+        with QSignalBlocker(self.threads):
+            self.threads.clear()
+            self.threads.addItem("新对话", 0)
         self.bound=self.host.project
         self.event_refs={}
+        self.record_sources={}
         self.files.clear()
         self.ica_dirs.clear()
         self.refs.clear()
@@ -437,7 +561,6 @@ class Studio(QMainWindow):
         self.proposals.clear()
         self.undo.clear()
         self.pending.clear()
-        self.review.hide()
         self.edit.clear()
         self.chat.clear()
         self.review_links.clear()
@@ -479,6 +602,7 @@ class Studio(QMainWindow):
                 rec=self.bound.get_rec(name)[1]
                 data=reading.read_header(rec.source)
                 title="记录摘要 · "+name
+                self.record_sources[title] = rec.source
                 details=[["采样率Hz",data.info["sfreq"]],["采样点",data.n_times],["条件",rec.condition],
                          ["状态",rec.status],["通道",", ".join(data.ch_names)]]
             else:
@@ -519,46 +643,115 @@ class Studio(QMainWindow):
         providers.setCurrentText(self.provider)
         model, url, key = QLineEdit(), QLineEdit(), QLineEdit()
         key.setEchoMode(QLineEdit.Password)
-        key.setPlaceholderText("仅本次会话；本地服务可留空")
+        remember = QCheckBox("在这台电脑记住 API Key")
+        forget = QPushButton("移除这个连接的密钥")
+        remove_requested = False
         form.addRow("服务",providers)
         form.addRow("模型 ID",model)
         form.addRow("API 根地址",url)
         form.addRow("API Key",key)
+        form.addRow("",remember)
+        form.addRow("",forget)
+
+        def refresh_key():
+            nonlocal remove_requested
+            remove_requested = False
+            key.clear()
+            name = providers.currentText()
+            try:
+                base = credentials.normalize_url(url.text())
+            except ValueError:
+                forget.setEnabled(False)
+                remember.setChecked(True)
+                key.setPlaceholderText("先填写服务地址，再输入密钥")
+                return
+            group = "credentials/" + credentials.credential_id(name, base)
+            saved = self.prefs.value(group + "/saved", False, type=bool)
+            temporary = bool(self.keys.get((name, base)))
+            remember.setChecked(self.prefs.value(group + "/remember", True, type=bool))
+            forget.setEnabled(saved or temporary)
+            if saved:
+                key.setPlaceholderText("已保存在系统凭据库；输入新密钥可替换")
+            elif temporary:
+                key.setPlaceholderText("本次已填写；输入新密钥可替换")
+            else:
+                default, _, env = engine.PROVIDERS[name]
+                from_env = env and base == credentials.normalize_url(default) and env in os.environ
+                key.setPlaceholderText("正在使用环境变量中的密钥" if from_env else "输入 API Key；本地服务可留空")
+
+        def remove_key():
+            nonlocal remove_requested
+            remove_requested = True
+            key.clear()
+            key.setPlaceholderText("确认后移除；也可以输入新的 API Key")
+            forget.setEnabled(False)
+
         def load(name):
-            default_url, default_model, env = engine.PROVIDERS[name]
+            default_url, default_model, _ = engine.PROVIDERS[name]
             url.setText(self.prefs.value(name+"/url",default_url))
             url.setReadOnly(name not in ("自定义兼容服务","通义千问"))
             model.setText(self.prefs.value(name+"/model",default_model))
-            key.setText(self.keys.get((name,url.text()),os.environ.get(env,"") if env and url.text()==default_url else ""))
-        url.textEdited.connect(lambda _:key.clear())
+            refresh_key()
+        url.textChanged.connect(refresh_key)
+        forget.clicked.connect(remove_key)
         providers.currentTextChanged.connect(load)
         load(self.provider)
         buttons=QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
         form.addRow(buttons)
-        dlg.resize(500,190)
+        dlg.resize(510,240)
         while dlg.exec():
-            from urllib.parse import urlparse
-            name, base = providers.currentText(), url.text().strip().rstrip("/")
-            parsed=urlparse(base)
-            local=parsed.hostname in ("localhost","127.0.0.1","::1")
-            if not model.text().strip() or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or not (parsed.scheme=="https" or local and parsed.scheme=="http"):
-                self.warn("请填写模型 ID 和服务的 HTTPS 根地址。本机服务也可以使用 HTTP。")
+            name = providers.currentText()
+            try:
+                base = credentials.normalize_url(url.text())
+                if not model.text().strip():
+                    raise ValueError("请填写模型 ID。")
+                self._save_connection_key(name, base, key.text().strip(), remember.isChecked(), remove_requested)
+            except ValueError as exc:
+                self.warn(exc)
+                continue
+            except credentials.VaultError as exc:
+                self.warn(f"{exc} 请检查系统凭据库。首次保存时也可以取消勾选，仅在本次使用。")
                 continue
             self.provider=name
-            self.keys[(name,base)]=key.text().strip()
             self.prefs.setValue("provider",name)
             self.prefs.setValue(name+"/url",base)
             self.prefs.setValue(name+"/model",model.text().strip())
+            self.prefs.sync()
             self.models_button.setText(name)
             return True
         return False
 
+    def _save_connection_key(self, provider, base, typed, remember, forget):
+        slot = (provider, base)
+        group = "credentials/" + credentials.credential_id(provider, base)
+        saved = self.prefs.value(group + "/saved", False, type=bool)
+        value = typed or ("" if forget else self.keys.get(slot, ""))
+        if remember and value:
+            credentials.write_key(provider, base, value)
+            saved = True
+        elif saved and (forget or not remember):
+            if not forget and not value:
+                value = credentials.read_key(provider, base)
+            credentials.delete_key(provider, base)
+            saved = False
+        if not remember and value:
+            self.keys[slot] = value
+        else:
+            self.keys.pop(slot, None)
+        self.prefs.setValue(group + "/remember", remember)
+        self.prefs.setValue(group + "/saved", saved)
+
     def connection(self):
         url, model, env = engine.PROVIDERS[self.provider]
-        base = self.prefs.value(self.provider+"/url",url)
-        key = self.keys.get((self.provider,base), os.environ.get(env,"") if env and base==url else "")
+        base = credentials.normalize_url(self.prefs.value(self.provider+"/url",url))
+        group = "credentials/" + credentials.credential_id(self.provider, base)
+        key = self.keys.get((self.provider, base), "")
+        if not key and self.prefs.value(group + "/saved", False, type=bool):
+            key = credentials.read_key(self.provider, base)
+        if not key and env and base == credentials.normalize_url(url):
+            key = os.environ.get(env, "")
         return key,self.provider,self.prefs.value(self.provider+"/model",model),base
 
     def sync_refs(self):
@@ -568,24 +761,81 @@ class Studio(QMainWindow):
                                                    for _, name in self.refs[:5]))
         self.image_button.setVisible(any(f["kind"] == "图片预览" for f in self.files.values()))
         self.attachbar.setVisible(bool(self.refs))
+        self.referenced.clear()
+        for kind, name in self.refs:
+            self.item(self.referenced, name, (kind, name))
         self.edit.setFocus()
 
     def show_references(self):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("本轮引用")
-        layout = QVBoxLayout(dialog)
-        names = [f"{name}（{self.files[name]['kind']}）" if kind == "attachment" else name for kind, name in self.refs]
-        layout.addWidget(self.text_view("\n".join(names)))
-        buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        dialog.resize(540, 280)
-        dialog.exec()
+        self.library.setCurrentWidget(self.referenced)
+        self.inspector.files.setCurrentIndex(0)
+        self.open_inspector(0)
+
+    def ref_content(self, kind, name):
+        if kind == "attachment":
+            return self.files[name]
+        if kind == "table":
+            return self.state["tables"][name]
+        if kind == "step":
+            return self.step(name)
+        if kind == "flow":
+            return [s["name"] for s in self.state["flow"]]
+        raise ValueError("这个引用已无法打开。")
+
+    def open_reference(self, kind, name, content=None):
+        try:
+            if content is None:
+                content = self.ref_content(kind, name)
+            if kind == "attachment":
+                self.inspector.attachment(name, content)
+            elif kind == "table":
+                if name in self.record_sources:
+                    path = Path(self.record_sources[name])
+                    self.inspector.record(path.name, path, content)
+                else:
+                    self.inspector.show_content(name, table_view(content))
+            else:
+                self.inspector.show_content(name, self.text_view(display(content)))
+        except Exception as exc:
+            self.inspector.show_content(name, self.text_view(f"无法打开此引用：{exc}"))
+
+    def turn_cards(self):
+        captured = []
+        for kind, name in self.refs:
+            try:
+                data = self.ref_content(kind, name)
+            except (KeyError, ValueError, StopIteration):
+                continue
+            captured.append((kind, name, data))
+        if captured:
+            card = QFrame()
+            card.setObjectName("ChatReferences")
+            layout = QVBoxLayout(card)
+            layout.setContentsMargins(9, 6, 9, 6)
+            layout.addWidget(self.heading(f"本轮引用 · {len(captured)}"))
+            def show_all():
+                files = QListWidget()
+                for idx, (_, name, _) in enumerate(captured):
+                    self.item(files, name, idx)
+                files.itemClicked.connect(lambda item: self.open_reference(*captured[item.data(USER)]))
+                self.inspector.show_content("本轮引用", files)
+            for kind, name, data in captured[:2]:
+                kind_label = {"flow":"流程", "step":"步骤", "attachment":"文件", "table":"工作表"}[kind]
+                title = f"脑电文件　{Path(self.record_sources[name]).name}" if kind=="table" and name in self.record_sources else f"{kind_label}　{name}"
+                link = button(title, lambda _=False,k=kind,n=name,d=data: self.open_reference(k,n,d))
+                link.setToolTip(name)
+                link.setMinimumWidth(0)
+                link.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+                layout.addWidget(link)
+            if len(captured)>2:
+                layout.addWidget(button(f"查看全部 {len(captured)} 个引用", show_all))
+            self.chat.rows.insertWidget(self.chat.rows.count()-1, card)
+        if self.bound:
+            self.chat.action_button("工作窗口　›　查看当前记录", lambda: self.open_inspector(1))
 
     def open_review(self):
         if self.proposals:
-            self.review.show()
-            self.review.raise_()
+            self.open_inspector(2)
         else:
             self.say("BIAP","这次的建议已经处理好了。")
 
@@ -676,13 +926,65 @@ class Studio(QMainWindow):
         self.review_links.clear()
         self.chat.hide()
         self.welcome.show()
-        self.review.hide()
+        self.close_inspector()
         self.trace.clear()
         self.clear_refs()
         self.edit.clear()
         self.proposals.clear()
         self.pending.clear()
         self.preview(-1)
+
+    def new_conversation(self):
+        if self.worker and self.worker.isRunning():
+            return self.warn("当前对话仍在执行，结束后可新建对话。")
+        index = self.threads.count()
+        self.threads.addItem("新对话", index)
+        self.threads.setCurrentIndex(index)
+
+    def switch_conversation(self, index):
+        if index < 0 or self.session_id == self.threads.itemData(index):
+            return
+        if self.worker and self.worker.isRunning():
+            with QSignalBlocker(self.threads):
+                self.threads.setCurrentIndex(self.threads.findData(self.session_id))
+            return self.warn("当前对话仍在执行，结束后可切换。")
+        self.stop_desktop()
+        self.close_inspector()
+        fields = ("chat", "refs", "files", "ica_dirs", "history", "trace", "proposals",
+                  "review_links", "previous_workflow", "undo")
+        archive = {name: getattr(self, name) for name in fields}
+        archive.update(draft=self.edit.toPlainText(), visible=not self.chat.isHidden(),
+                       checked=[self.pending.item(i).checkState() for i in range(self.pending.count())])
+        self.sessions[self.session_id] = archive
+        self.session_id = self.threads.itemData(index)
+        self.message_layout.removeWidget(self.chat)
+        self.chat.hide()
+        self.chat.setParent(self)
+        old = self.sessions.get(self.session_id)
+        if old:
+            for name in fields:
+                setattr(self, name, old[name])
+        else:
+            self.chat = ChatTranscript()
+            self.chat.viewport().setAcceptDrops(True)
+            self.chat.viewport().installEventFilter(self)
+            self.refs, self.ica_dirs, self.history, self.trace = [], [], [], []
+            self.files, self.proposals, self.review_links, self.undo = {}, [], [], []
+            self.previous_workflow = None
+        self.message_layout.insertWidget(self.message_layout.indexOf(self.welcome)+1, self.chat, 3)
+        self.chat.setVisible(bool(old and old["visible"]))
+        self.welcome.setVisible(self.chat.isHidden())
+        self.edit.setPlainText(old["draft"] if old else "")
+        with QSignalBlocker(self.pending):
+            self.pending.clear()
+            for i, p in enumerate(self.proposals):
+                item = QListWidgetItem(p["title"])
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(old["checked"][i])
+                self.pending.addItem(item)
+        self.pending.setCurrentRow(0 if self.proposals else -1)
+        self.preview(self.pending.currentRow())
+        self.sync_refs()
 
     def choose_files(self):
         paths,_=QFileDialog.getOpenFileNames(self,"添加聊天附件","","所有文件 (*)")
@@ -945,17 +1247,16 @@ class Studio(QMainWindow):
         return w
 
     def inspect(self,title,obj,table=False):
-        dialog=QDialog(self)
-        dialog.setWindowTitle(title)
-        layout=QVBoxLayout(dialog)
-        layout.addWidget(table_view(obj) if table else self.text_view(display(obj)))
-        dialog.resize(720,420)
-        dialog.exec()
+        self.inspector.show_content(title, table_view(obj) if table else self.text_view(display(obj)))
 
     def say(self,who,text):
         self.welcome.hide()
         self.chat.show()
         self.chat.message(who, text, markdown=who in engine.PROVIDERS)
+        if who == "你":
+            index = self.threads.currentIndex()
+            if self.threads.itemText(index) == "新对话":
+                self.threads.setItemText(index, " ".join(text.split())[:20] or "对话")
 
     def submit(self):
         q=self.edit.toPlainText().strip()
@@ -975,11 +1276,17 @@ class Studio(QMainWindow):
                 self.say("你", q)
                 self.say("工作窗口", str(exc))
                 return
-        connection = self.connection()
-        if not connection[0] and (self.provider,connection[3]) not in self.keys:
-            if not self.configure():
-                return
+        try:
             connection = self.connection()
+            key_optional = (self.provider == "自定义兼容服务"
+                            and ((self.provider, connection[3]) in self.keys
+                                 or self.prefs.contains(self.provider+"/model")))
+            if not connection[0] and not key_optional:
+                if not self.configure():
+                    return
+                connection = self.connection()
+        except (credentials.VaultError, ValueError) as exc:
+            return self.warn(f"{exc} 请在「模型连接」中检查这个服务。")
         if not connection[0] and self.provider != "自定义兼容服务":
             return self.warn("请在模型连接里填写该服务的 API Key。")
         bound = self.bound
@@ -1013,6 +1320,7 @@ class Studio(QMainWindow):
         self.toggle_library(False)
         self.edit.clear()
         self.say("你",q)
+        self.turn_cards()
         args=(state,list(self.refs),list(self.history),q,*connection)
         worker=Worker(args)
         if self.host is not None:
@@ -1144,6 +1452,25 @@ class Studio(QMainWindow):
             if worker.retry_cancel is not None:
                 worker.retry_cancel.hide()
             worker.activity.record(event)
+            if event["phase"] == "done" and event.get("tool") == "inspect_project":
+                args = event["args"]
+                kind, name = args.get("kind"), args.get("target")
+                snapshot = worker.args[0]
+                if kind == "events":
+                    kind, name = "table", "事件表 · " + name
+                if kind == "flow":
+                    name = "全部步骤"
+                if (kind, name) not in worker.reported_objects:
+                    if kind == "table":
+                        content = snapshot["tables"].get(name)
+                    elif kind == "step":
+                        content = event["result"].get("steps", {}).get(name)
+                    else:
+                        content = [s["name"] for s in event["result"].get("flow", [])]
+                    if content is not None:
+                        self.chat.action_button("已读取　"+name,
+                            lambda _=False, k=kind, n=name, d=content: self.open_reference(k,n,d))
+                        worker.reported_objects.add((kind,name))
 
     def on_answer(self, out):
         worker = self.sender()
@@ -1255,6 +1582,16 @@ class Studio(QMainWindow):
             link = self.chat.review_button(len(self.proposals)-first_new, lambda: self.review_group(group))
             self.review_links.append((link, group))
 
+    def select_proposal(self, item):
+        idx = self.pending.row(item)
+        if not 0 <= idx < len(self.proposals):
+            return
+        prop = self.proposals[idx]
+        if prop["kind"] == "step":
+            prop["_picked"] = bridge.requested_fields(prop) if item.checkState() == Qt.Checked else []
+            if idx == self.pending.currentRow():
+                self.preview(idx)
+
     def review_group(self, group):
         for i, prop in enumerate(self.proposals):
             if prop.get("_review_group") == group:
@@ -1273,15 +1610,39 @@ class Studio(QMainWindow):
             w=self.tabs.widget(0)
             self.tabs.removeTab(0)
             w.deleteLater()
-        if not 0<=index<len(self.proposals): return
+        if not 0<=index<len(self.proposals):
+            self.review_title.setText("本轮还没有待采用的建议")
+            return
         p=self.proposals[index]
+        self.review_title.setText(p["title"])
         if self.bound:
             dest = self.bound.name+" · "+p["name"]
             if p["name"] in self.event_refs: dest+="（采用后需重新分段）"
             elif p["kind"]=="table": dest+="（项目工作表副本）"
             elif p["kind"]=="order" or p["name"] in bridge.PRE:
                 dest+="（需重新分段）" if p["name"]=="事件分段" else "（需重新预处理、分段）"
-            self.review.setWindowTitle("采用到 "+dest)
+            self.review_title.setText("采用到 "+dest)
+        if p["kind"] == "step":
+            fields = bridge.requested_fields(p)
+            options = QListWidget()
+            picked = p.get("_picked", fields if self.pending.item(index).checkState()==Qt.Checked else [])
+            for key in fields:
+                before = parameter_text(p["before"]["params"][key])
+                after = parameter_text(p["after"]["params"][key])
+                row = QListWidgetItem(f"{key}　{before}  →  {after}")
+                row.setData(USER, key)
+                row.setFlags(row.flags() | Qt.ItemIsUserCheckable)
+                row.setCheckState(Qt.Checked if key in picked else Qt.Unchecked)
+                options.addItem(row)
+            def choose_fields(_):
+                p["_picked"] = [options.item(i).data(USER) for i in range(options.count())
+                                if options.item(i).checkState() == Qt.Checked]
+                check = Qt.Unchecked if not p["_picked"] else Qt.Checked if len(p["_picked"]) == len(fields) else Qt.PartiallyChecked
+                with QSignalBlocker(self.pending):
+                    self.pending.item(index).setCheckState(check)
+            options.itemChanged.connect(choose_fields)
+            self.tabs.addTab(options, "选择改动 · 当前 → 建议")
+            return
         if p["kind"] == "ica":
             change = "保留 → 标记排除" if p["after"] else "标记排除 → 保留"
             self.tabs.addTab(self.text_view(f"{p['name']}\n{change}\n\n{p['reason']}\n\n采用后更新去除成分列表。运行预处理时使用选定的排除列表。"), "排除建议")
@@ -1317,10 +1678,23 @@ class Studio(QMainWindow):
             self.preview(self.pending.currentRow())
 
     def accept(self):
-        indexes=[i for i in range(self.pending.count()) if self.pending.item(i).checkState()==Qt.Checked]
+        indexes=[i for i in range(self.pending.count()) if self.pending.item(i).checkState()!=Qt.Unchecked]
         if not indexes: return self.warn("请先勾选需要采用的建议。")
         try:
-            chosen=[self.proposals[i] for i in indexes]
+            chosen = []
+            remainders = {}
+            for i in indexes:
+                prop = self.proposals[i]
+                if prop["kind"] == "step" and self.pending.item(i).checkState() == Qt.PartiallyChecked:
+                    picked = prop["_picked"]
+                    full = bridge.requested_fields(prop)
+                    part = step_subset(prop, picked)
+                    rest = step_subset(prop, [key for key in full if key not in picked], part["after"])
+                    rest["_picked"] = []
+                    remainders[i] = rest
+                    chosen.append(part)
+                else:
+                    chosen.append(prop)
             if self.bound:
                 if self.host.project is not self.bound or any(p.get("project_folder")!=self.bound.folder for p in chosen):
                     raise ValueError("项目已切换，请重新生成建议")
@@ -1346,11 +1720,16 @@ class Studio(QMainWindow):
         except Exception as e:
             return self.warn(e)
         titles=[self.proposals[i]["title"] for i in indexes]
-        for i in reversed(indexes):
-            self.proposals.pop(i)
-            self.pending.takeItem(i)
+        with QSignalBlocker(self.pending):
+            for i in reversed(indexes):
+                if i in remainders:
+                    self.proposals[i] = remainders[i]
+                    self.pending.item(i).setCheckState(Qt.Unchecked)
+                else:
+                    self.proposals.pop(i)
+                    self.pending.takeItem(i)
         self.preview(self.pending.currentRow())
-        self.review.hide()
+        self.open_inspector(1 if self.bound else 2)
         msg=("已写回「"+self.bound.name+"」：" if self.bound else "已采用：")+"、".join(titles)
         if self.bound:
             try:
@@ -1359,8 +1738,12 @@ class Studio(QMainWindow):
                 receipt = f"保存后重新读取失败：{exc}"
             if receipt:
                 msg += "\n" + receipt
+        elif remainders:
+            msg += "\n" + "\n".join(f"{p['name']} · {key}：{parameter_text(p['after']['params'][key])}"
+                                     for p in chosen if p["kind"]=="step" for key in bridge.requested_fields(p))
         self.update_review_links()
         self.say("当前项目" if self.bound else "工作副本",msg)
+        self.chat.action_button("撤销上一次修改", self.revert)
         self.history.append({"role":"user","content":msg})
 
     def write_project(self, chosen, *, record_analysis=None):
@@ -1387,6 +1770,7 @@ class Studio(QMainWindow):
             except Exception as exc: return self.warn(exc)
             self.undo.pop()
             self.say("当前项目","已撤销上次采用的修改。")
+            self.open_inspector(1)
             return
         state=self.undo[-1]
         try: self.save(state)

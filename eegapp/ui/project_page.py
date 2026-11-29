@@ -1,10 +1,10 @@
 """项目页：新建/打开项目，导入各种格式的数据，查看被试列表。"""
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QHeaderView, QInputDialog, QListWidget, QMenu, QFrame, QHBoxLayout, QProgressBar, QMessageBox, QStackedWidget,
+                               QHeaderView, QInputDialog, QListWidget, QMenu, QFrame, QHBoxLayout, QMessageBox, QStackedWidget,
                                QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ..compat import resource_path
@@ -14,9 +14,8 @@ from ..core.single import parse_names
 from ..theme import C
 from .base import BasePage
 from .common import combo, fspin, ispin, line, log
-from .workspace_surface import StagePath
 from .files_widget import ConditionDialog, FileList
-from .widgets import Card, EmptyState, btn, checkbox, hbox, label
+from .widgets import EmptyState, btn, checkbox, hbox, label
 
 
 class RecordTable(QTableWidget):
@@ -45,54 +44,23 @@ class RecordTable(QTableWidget):
         drag.exec(Qt.CopyAction)
 
 
+def analysis_target(project, subject, record):
+    """Only offer an analysis scope that points to saved epochs on disk."""
+    if record and record.record_epochs_file and os.path.isfile(project.path(record.record_epochs_file)):
+        return {"subject": subject.name, "record_id": record.id}
+    if subject.epochs_file and os.path.isfile(project.path(subject.epochs_file)):
+        return {"subject": subject.name}
+    return None
+
+
 class ProjectPage(BasePage):
-    title = "项目总览"
+    title = "项目与数据"
     subtitle = "管理被试、记录与分析进度"
 
     def __init__(self, ctx):
         super().__init__(ctx, with_side=False)
-        self.heading.hide()
-        self.sub.hide()
         self._rows = []
-        hero = QHBoxLayout()
-        hero.setSpacing(18)
-        intro = QVBoxLayout()
-        intro.setSpacing(2)
-        intro.addStretch()
-        self.hero_label = label("脑电分析", "HeroTitle")
-        self.project_title = label("工作台", "HeroProject", wrap=True)
-        intro.addWidget(self.hero_label)
-        intro.addWidget(self.project_title)
-        intro.addSpacing(10)
-        self.description = label("", "Sub", wrap=True)
-        intro.addWidget(self.description)
-        intro.addStretch()
-        hero.addLayout(intro, 1)
-        panel = QFrame()
-        panel.setObjectName("Journey")
-        self.journey_card = panel
-        panel.setMinimumHeight(245)
-        journey = QVBoxLayout(panel)
-        journey.setContentsMargins(22, 16, 22, 14)
-        journey.setSpacing(2)
-        journey.addWidget(label("分析就绪度", "Sub"))
-        meter = QHBoxLayout()
-        self.ready_count = label("—", "Percentage")
-        self.ready_bar = QProgressBar()
-        self.ready_bar.setTextVisible(False)
-        self.ready_bar.setRange(0, 100)
-        self.ready_bar.setMaximumWidth(115)
-        meter.addWidget(self.ready_count)
-        meter.addStretch()
-        meter.addWidget(self.ready_bar, 1)
-        journey.addLayout(meter)
-        self.stages = StagePath()
-        journey.addWidget(self.stages, 1)
-        self.next_step = btn("打开项目", self.continue_project)
-        self.next_step.setObjectName("JourneyNext")
-        journey.addWidget(self.next_step)
-        hero.addWidget(panel, 1)
-        self.body.addLayout(hero)
+        self._table_project = None
         self.stack = QStackedWidget()
         self.body.addWidget(self.stack, 1)
         self.empty = EmptyState("mdi6.folder-open-outline", "打开工作项目",
@@ -105,24 +73,23 @@ class ProjectPage(BasePage):
         lay = QVBoxLayout(w)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
-        lower = QHBoxLayout()
-        lower.setSpacing(12)
-        lay.addLayout(lower, 1)
-        tc = Card("被试与记录")
-        add = btn("导入数据", None, "primary", "mdi6.plus")
-        menu = QMenu(add)
-        for title, fn in (("原始数据文件…", self.add_raw), ("被试文件夹…", self.add_folder),
-                          ("分段数据…", self.add_epochs), ("数据数组…", self.add_arrays),
-                          ("手册示例数据", self.add_sample)):
-            menu.addAction(title, fn)
-        add.setMenu(menu)
-        tc.head.addWidget(add)
+        self.import_button = btn("导入数据", None, None, "mdi6.plus")
+        self.import_menu = QMenu(self.import_button)
+        for title, fn in (("连续脑电文件…", self.add_raw), ("按被试导入文件夹…", self.add_folder),
+                          ("已分段的数据…", self.add_epochs), ("数据数组和实验标签…", self.add_arrays),
+                          ("导入示例记录", self.add_sample)):
+            self.import_menu.addAction(title, fn)
+        self.import_button.setMenu(self.import_menu)
         manage = btn("记录操作", None, None, "mdi6.dots-horizontal")
         actions = QMenu(manage)
+        self.prep_selected = actions.addAction("检查这条记录", lambda: self._open_selected("预处理"))
+        self.events_selected = actions.addAction("这条记录的事件与分段", lambda: self._open_selected("事件"))
+        actions.addSeparator()
         actions.addAction("修改被试或条件…", self.edit_rows)
         actions.addAction("移除所选记录…", self.remove)
         manage.setMenu(actions)
-        tc.head.addWidget(manage)
+        lay.addLayout(hbox(label("被试与记录", "H2"), "stretch", self.import_button, manage,
+                           btn("保存项目", ctx.save_project, "ghost", "mdi6.content-save-outline")))
         self.table = RecordTable(self)
         self.table.setToolTip("可拖入 AI 助手。拖事件列引用事件表；拖文件列引用记录摘要。")
         self.table.setHorizontalHeaderLabels(["被试", "条件", "预处理", "事件", "坏导", "分段", "文件 / 备注"])
@@ -131,61 +98,96 @@ class ProjectPage(BasePage):
         self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.Stretch)
-        self.table.verticalHeader().setDefaultSectionSize(40)
+        self.table.verticalHeader().setDefaultSectionSize(32)
         self.table.cellDoubleClicked.connect(self._open_subject)
-        tc.add(self.table)
-        lower.addWidget(tc, 4)
-        self.signal_card = QFrame()
-        self.signal_card.setObjectName("SignalSummary")
-        side = QVBoxLayout(self.signal_card)
-        side.setContentsMargins(18, 20, 18, 18)
-        side.setSpacing(5)
-        side.addWidget(label("分段数据", "H2"))
-        side.addSpacing(10)
-        side.addWidget(label("采样率", "Caption"))
-        self.sample_rate = label("—", "Readout")
-        side.addWidget(self.sample_rate)
-        self.channels = label("", "Sub", wrap=True)
-        side.addWidget(self.channels)
-        side.addSpacing(22)
-        side.addWidget(label("实验条件", "Caption"))
-        self.conditions = label("—", "H2", wrap=True)
-        side.addWidget(self.conditions)
-        side.addStretch()
-        lower.addWidget(self.signal_card, 1)
-        lay.addLayout(hbox(btn("保存项目", ctx.save_project, "ghost", "mdi6.content-save-outline"),
-                           "stretch", btn("前往预处理", lambda: ctx.goto("预处理"), None, "mdi6.arrow-right")))
+        self.table.itemSelectionChanged.connect(self._selection_changed)
+        lay.addWidget(self.table, 1)
+        detail = QFrame()
+        detail.setObjectName("Card")
+        detail_row = QHBoxLayout(detail)
+        detail_row.setContentsMargins(12, 9, 12, 9)
+        names = QVBoxLayout()
+        names.setSpacing(2)
+        self.selected_title = label("", "H2", wrap=True)
+        self.selection_hint = label("", "Sub", wrap=True)
+        names.addWidget(self.selected_title)
+        names.addWidget(self.selection_hint)
+        detail_row.addLayout(names, 1)
+        self.next_step = btn("打开分析", self.continue_project, "primary")
+        detail_row.addWidget(self.next_step)
+        lay.addWidget(detail)
         self.stack.addWidget(w)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        compact = self.width() < 850
-        self.signal_card.setVisible(not compact)
-        self.update_description()
-        self.journey_card.setFixedHeight(max(238, min(380, round(self.height() * .46))))
-        self.hero_label.setProperty("compact", compact)
-        self.project_title.setProperty("compact", compact)
-        for heading in (self.hero_label, self.project_title):
-            heading.style().unpolish(heading)
-            heading.style().polish(heading)
-
-    def update_description(self):
-        summary = getattr(self, "project_caption", "")
-        if summary and self.width() < 850:
-            details = [label.text() for label in (self.sample_rate, self.conditions) if label.text() != "—"]
-            summary = " · ".join([summary, *details])
-        if summary:
-            self.description.setText(summary)
-
     def continue_project(self):
-        if self.project is None:
-            self.ctx.open_project()
-        elif self.next_page == "导入":
-            self.add_raw()
+        if not self._rows:
+            self.import_button.showMenu()
+            return
+        self._open_selected(self.next_page)
+
+    def _open_selected(self, page):
+        selection = self._selected()
+        if page == "批量预处理":
+            records = [rec.id for _, rec in selection if rec]
+            if records and self.ctx.goto(page):
+                self.ctx.pages[page].select_records(records)
+            return
+        if len(selection) != 1:
+            return
+        subject, record = selection[0]
+        if page == "分析":
+            scope = analysis_target(self.project, subject, record)
+            if scope:
+                self.ctx.open_analysis(**scope)
+        elif record is not None:
+            self.ctx.goto(page, subject=record.id)
+
+    def _selection_changed(self):
+        selected = self._selected()
+        self.next_step.setEnabled(len(selected) == 1 or not self._rows)
+        self.prep_selected.setVisible(False)
+        self.events_selected.setVisible(False)
+        self.next_page = None
+        if len(selected) > 1:
+            continuous = sum(rec is not None for _, rec in selected)
+            self.selected_title.setText(f"已选 {len(selected)} 行")
+            self.next_step.setEnabled(continuous > 0)
+            if continuous:
+                self.next_page = "批量预处理"
+                self.selection_hint.setText(f"其中 {continuous} 条连续记录可一起预处理，开始前可核对名单与设置。")
+                self.next_step.setText(f"批量预处理（{continuous} 条）")
+            else:
+                self.selection_hint.setText("这些行都是已分段的数据，可以在「数据分析区 → 批量分析」中选用。")
+                self.next_step.setText("已分段")
+            return
+        if len(selected) != 1:
+            self.selected_title.setText("尚未导入数据" if not self._rows else "请选择一条记录")
+            self.selection_hint.setText("可导入连续脑电，也可直接导入已有的分段。" if not self._rows else
+                                        "单击表格中的一行，查看这条数据可以做什么。")
+            self.next_step.setText("导入数据" if not self._rows else "选择一条记录继续")
+            return
+        subject, record = selected[0]
+        scope = analysis_target(self.project, subject, record)
+        self.selected_title.setText(record.id if record else subject.name)
+        if scope:
+            self.next_page, action = "分析", "打开分析"
+            self.selection_hint.setText("使用这条记录自己的分段。" if "record_id" in scope else
+                                        f"使用被试「{subject.name}」的分段数据。")
+        elif record and pj.has_continuous_result(self.project, record):
+            self.next_page, action = "事件", "查看事件与分段"
+            self.selection_hint.setText("已保存处理结果，可以按刺激出现的时间或固定长度切分。")
+        elif record:
+            self.next_page, action = "预处理", "检查这条记录"
+            self.selection_hint.setText("可查看波形、选择通道、标记坏段，也可直接分段。")
         else:
-            self.ctx.goto(self.next_page)
+            self.next_step.setEnabled(False)
+            action = "需要重新导入数据"
+            self.selection_hint.setText("找不到这名被试的分段文件，请重新导入。")
+        self.next_step.setText(action)
+        self.prep_selected.setVisible(record is not None and self.next_page != "预处理")
+        self.events_selected.setVisible(record is not None and self.next_page != "事件")
 
 
     def on_show(self):
@@ -193,58 +195,45 @@ class ProjectPage(BasePage):
         p = self.project
         if p is None:
             self.stack.setCurrentIndex(0)
-            self.project_caption = ""
-            self.hero_label.setText("脑电分析")
-            self.project_title.setText("工作台")
-            self.description.setText("新建或打开项目，查看数据与分析进度。")
-            self.stages.set_counts(0, 0, 0)
-            self.ready_count.setText("—")
-            self.next_step.setText("下一步　打开项目　→")
-            self.ready_bar.setValue(0)
+            self.heading.setText(self.title)
+            self.heading.setToolTip("")
+            self.sub.hide()
+            self._table_project = None
             return
         self.stack.setCurrentIndex(1)
-        self.hero_label.setText("当前项目")
-        self.project_title.setText(p.name)
-        self.project_title.setToolTip(p.folder)
-        info = p.summary()
-        single_epochs = sum(bool(rec.record_epochs_file) for subject, rec in p.recordings() if len(subject.recordings) > 1)
-        self.project_caption = f"{info['n']} 名被试 · {info['n_rec']} 条连续记录 · {info['done']} 名被试有分段"
+        self.heading.setText(p.name)
+        self.heading.setToolTip(p.folder)
+        records = p.recordings()
+        subject_epochs = sum(bool(analysis_target(p, subject, None)) for subject in p.subjects)
+        single_epochs = sum(bool(rec.record_epochs_file and os.path.isfile(p.path(rec.record_epochs_file)))
+                            for _, rec in records)
+        caption = f"{len(p.subjects)} 名被试 · {len(records)} 条连续记录"
+        if subject_epochs:
+            caption += f" · {subject_epochs} 份被试分段"
         if single_epochs:
-            self.project_caption += f" · {single_epochs} 条独立分段"
-        self.stages.set_counts(info["n_rec"], info["rec_done"], info["done"])
-        if info["done"] or single_epochs:
-            self.next_page, action = "ERP", "打开 ERP 分析"
-        elif any(pj.has_continuous_result(p, rec) for _, rec in p.recordings()):
-            self.next_page, action = "事件", "查看事件与分段"
-        elif info["rec_done"] < info["n_rec"]:
-            self.next_page, action = "预处理", "检查连续记录"
-        elif info["done"] < info["n"] and info["n_rec"]:
-            self.next_page, action = "事件", "查看事件与分段"
-        else:
-            self.next_page, action = "导入", "导入原始记录"
-        self.next_step.setText("下一步　" + action + "　→")
-        percent = round(100 * info["done"] / max(1,info["n"]))
-        self.ready_count.setText(f"{percent}%" if info["n"] else "—")
-        self.ready_count.setToolTip("可分析被试数 / 全部被试数")
-        self.ready_bar.setValue(percent)
-        self.sample_rate.setText(f"{info['sfreq']:g} Hz" if info["sfreq"] else "—")
-        self.channels.setText(f"{info['n_ch']} 个脑电通道" if info["sfreq"] else "分段后显示")
-        self.conditions.setText("、".join(map(str,info["conds"][:3])) or "—")
-        self.conditions.setToolTip("、".join(map(str,info["conds"])))
-        self.update_description()
+            caption += f" · {single_epochs} 条记录有独立分段"
+        self.sub.setText(caption)
+        self.sub.show()
         rows = []          # (被试, 记录或 None)
         for s in p.subjects:
             rows += [(s, r) for r in s.recordings] or [(s, None)]
+        carried = {(s.name, r.id if r else None) for s, r in self._selected()} if p is self._table_project else set()
+        self._table_project = p
+        blocker = QSignalBlocker(self.table)
+        self.table.clearSelection()
         self.table.setRowCount(len(rows))
         self._rows = rows
         for i, (s, r) in enumerate(rows):
-            seg = (" / ".join(f"{k} {v}" for k, v in s.n_trials.items()) or "可分析") if s.epochs_file else "—"
+            scope = analysis_target(p, s, r)
+            seg = (" / ".join(f"{k} {v}" for k, v in s.n_trials.items()) or "被试分段") if scope else "—"
             if r is None:
                 vals = [s.name, "—", "导入的分段数据", "—", "—", seg, s.note]
                 state = None
             else:
-                if r.record_epochs_file and len(s.recordings) > 1:
-                    seg = "可单独分析" + (" · 被试分段也可用" if s.epochs_file else "")
+                if scope and "record_id" in scope:
+                    seg = "可单独分析"
+                elif scope and len(s.recordings) > 1:
+                    seg = "被试合并分段"
                 epath = p.events_path(r)
                 n_ev = len(ev.load(epath)) if os.path.exists(epath) else None
                 vals = [s.name, r.condition or "—", r.status, "—" if n_ev is None else str(n_ev),
@@ -255,22 +244,38 @@ class ProjectPage(BasePage):
                 it.setToolTip(v)
                 if j == 2 and state is not None:
                     it.setForeground(QColor(C["ok"] if state else C["warn"]))
-                if j == 5 and s.epochs_file:
+                if j == 5 and scope:
                     it.setForeground(QColor(C["ok"]))
                 self.table.setItem(i, j, it)
         self.table.resizeColumnsToContents()
         self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.Stretch)
+        selection = self.table.selectionModel()
+        previous = [i for i, (s, r) in enumerate(rows) if (s.name, r.id if r else None) in carried]
+        for i in previous or ([0] if rows else []):
+            index = self.table.model().index(i, 0)
+            selection.setCurrentIndex(index, QItemSelectionModel.NoUpdate)
+            selection.select(index, QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        blocker.unblock()
+        self._selection_changed()
 
     # ------------------------------------------------------------ 导入
     def _ensure(self):
         return self.ctx.ensure_project()
+
+    def _imported(self, added, message):
+        self.ctx.project_changed(message)
+        if added:
+            for i, (subject, record) in enumerate(self._rows):
+                if added[0] is subject or added[0] is record:
+                    self.table.selectRow(i)
+                    break
 
     def add_raw(self):
         ps, _ = QFileDialog.getOpenFileNames(self, "选择原始脑电文件（可多选）", os.path.expanduser("~/Desktop"),
                                              RAW_FILE_FILTER)
         if ps and self._ensure():
             added = pj.add_raw_files(self.project, ps)
-            self.ctx.project_changed(f"已添加 {len(added)} 条记录，可以单步处理或直接分段")
+            self._imported(added, f"已添加 {len(added)} 条记录，可以单步处理或直接分段")
 
     def add_epochs(self):
         ps, _ = QFileDialog.getOpenFileNames(self, "选择分段数据", os.path.expanduser("~/Desktop"),
@@ -278,7 +283,7 @@ class ProjectPage(BasePage):
         if ps and self._ensure():
             p = self.project
             self.run("导入分段数据", lambda: pj.add_epochs_files(p, ps, log=log),
-                     lambda a: self.ctx.project_changed(f"导入 {len(a)} 个被试"))
+                     lambda a: self._imported(a, f"导入 {len(a)} 个被试"))
 
     def add_arrays(self):
         if not self._ensure():
@@ -287,7 +292,7 @@ class ProjectPage(BasePage):
         if d.exec():
             p = self.project
             fn = d.job(p)
-            self.run("导入数组数据", fn, lambda a: self.ctx.project_changed(f"导入 {len(a)} 个被试"))
+            self.run("导入数组数据", fn, lambda a: self._imported(a, f"导入 {len(a)} 个被试"))
 
     def add_sample(self):
         if not self._ensure():
@@ -296,8 +301,8 @@ class ProjectPage(BasePage):
         s = self.project.get_rec(r.id)[0]
         s.locs = resource_path("sample_data", "eeglab_chan32.locs")
         s.rename_from_locs = True
-        s.note = r.note = "EEGLAB 教程示例（手册第 1 章用的数据）"
-        self.ctx.project_changed("已添加手册示例数据。这份数据工频为 60 Hz，预处理时可把陷波改成 60。")
+        s.note = r.note = "EEGLAB 连续脑电示例"
+        self._imported([r], "已添加示例记录。这份数据的工频为 60 Hz。")
 
     def add_folder(self):
         root = QFileDialog.getExistingDirectory(self, "选择数据文件夹（里面按 被试/条件/文件 存放）",
@@ -313,7 +318,7 @@ class ProjectPage(BasePage):
             rows = d.rows()
             added = pj.add_scanned(self.project, rows)
             subs = {r["subject"] for r in rows if r["use"]}
-            self.ctx.project_changed(f"导入 {len(subs)} 个被试、{len(added)} 条记录，下一步到「预处理」")
+            self._imported(added, f"导入 {len(subs)} 个被试、{len(added)} 条记录，可选择记录开始检查或分段")
 
     def _selected(self):
         rows = sorted({i.row() for i in self.table.selectedIndexes()})
@@ -382,10 +387,14 @@ class ProjectPage(BasePage):
                 self.project.remove_rec(r.id)
         self.ctx.project_changed(f"已移除 {len(names)} 项")
 
-    def _open_subject(self, row, _col):
-        s, r = self._rows[row]
-        if r is not None:
-            self.ctx.goto("预处理", subject=r.id)
+    def _open_subject(self, row, col):
+        if 0 <= row < len(self._rows):
+            self.table.selectRow(row)
+            record = self._rows[row][1]
+            if record and col in (2, 3):
+                self._open_selected("预处理" if col == 2 else "事件")
+            else:
+                self.continue_project()
 
 
 class LabelSetDialog(QDialog):
@@ -400,8 +409,7 @@ class LabelSetDialog(QDialog):
         f.addRow("标签名称", self.name)
         f.addRow("用第几列", self.col)
         lay.addLayout(f)
-        lay.addWidget(label(f"每个被试一个标签文件，顺序与数据文件一致（共 {n_files} 个）。"
-                            "手册第 4 章 ori_201.txt 的第 2 列是 0–15 的朝向类别。", "Sub", wrap=True))
+        lay.addWidget(label(f"每名被试选一个标签文件，顺序与 {n_files} 份数据文件一致。列号从 1 开始。", "Sub", wrap=True))
         self.files = FileList(arrays.LABEL_FILE_FILTER, "选择标签文件")
         lay.addWidget(self.files)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -426,7 +434,7 @@ class ArrayImportDialog(QDialog):
 
         a = QWidget()
         al = QVBoxLayout(a)
-        al.addWidget(label("每个条件一组文件，每个被试一个文件（手册第 3 章：sub1_first.mat、sub1_rep.mat …）。"
+        al.addWidget(label("例如比较首次阅读和重复阅读：为两个条件分别添加文件，每名被试在每个条件下各一份。"
                            "不同条件的文件顺序要一致。", "Sub", wrap=True))
         self.conds = QListWidget()
         self._conds = []
@@ -437,8 +445,8 @@ class ArrayImportDialog(QDialog):
 
         b = QWidget()
         bl = QVBoxLayout(b)
-        bl.addWidget(label("每个被试一个数据文件，再配一组或几组标签文件（手册第 4 章：ERP201.mat + ori_201.txt、"
-                           "pos_201.txt）。第一组标签同时作为“条件”。", "Sub", wrap=True))
+        bl.addWidget(label("每名被试添加一份数据，再为每个试次提供实验标签，例如阅读材料或刺激类型。"
+                           "第一组标签同时用作条件。", "Sub", wrap=True))
         self.files = FileList(arrays.GROUP_FILE_FILTER, "选择每个被试的数据文件", on_change=self._keys)
         bl.addWidget(self.files)
         f = QFormLayout()
@@ -469,8 +477,7 @@ class ArrayImportDialog(QDialog):
         c.addRow("时间段", w)
         c.addRow("通道名", self.chn)
         lay.addLayout(c)
-        lay.addWidget(label("手册第 3 章：通道×时间×试次、250 Hz、从 −0.5 s 开始；第 4 章：试次×通道×时间、"
-                            "250 Hz、从 −1.5 s 开始，只用 −0.5 到 1.5 s。", "Muted", wrap=True))
+        lay.addWidget(label("请按数据导出时的实际设置填写。分段起点以事件发生为 0 秒，负值表示事件之前。", "Muted", wrap=True))
         self.tabs.currentChanged.connect(self._tab)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self._ok)

@@ -323,7 +323,7 @@ def apply_selected(host, proposals, transient, *, record_analysis=None):
     order=[s["name"] for s in state["flow"] if s["name"] in pj.STEPS]
     if [s["name"] for s in state["flow"]]!=["导入记录","坏段与通道检查",*order,"ICA","事件分段",*ANALYSIS,"报告导出"]:
         raise ValueError("当前执行引擎支持调整五项连续预处理步骤的顺序；导入、ICA、分段和分析的位置固定。")
-    pre_changed=order!=p.pipeline.order
+    pre_fields = {"order"} if order != p.pipeline.order else set()
     epoch_changed=False
     staged.pipeline.order=order
     widgets=[]
@@ -365,13 +365,13 @@ def apply_selected(host, proposals, transient, *, record_analysis=None):
                     continue
                 setattr(staged.pipeline,attr,value)
                 if name=="事件分段": epoch_changed=True
-                else: pre_changed=True
+                else: pre_fields.add(attr)
             if not (record_analysis and name == record_analysis[0] == "ERP" and label == "统计方法"):
                 validate_control(w,value)
             widgets.append((w,value))
     dirty=set()
     if marks is not None:
-        if pre_changed:
+        if pre_fields:
             raise ValueError("本次预处理参数调整会改变 ICA 分解，请先采用参数，再拟合并复核成分。")
         subj, updated = staged.get_rec(record.id)
         updated.ica_manual = True
@@ -381,9 +381,10 @@ def apply_selected(host, proposals, transient, *, record_analysis=None):
         if restore and updated.ica_exclude == restore["marks"]:
             updated.ica_manual = not restore["auto"]
             updated.reviewed_ica = restore["identity"]
-        updated.status = pj.REC_RAW
-        updated.record_epochs_file = ""
-        dirty.add(subj.name)
+        if pj.preprocessing_change_affects(updated, {"ica_manual", "ica_exclude", "reviewed_ica"}):
+            updated.status = pj.REC_RAW
+            updated.record_epochs_file = ""
+            dirty.add(subj.name)
     created=[]
     try:
         for name,table in updated_tables.items():
@@ -402,14 +403,15 @@ def apply_selected(host, proposals, transient, *, record_analysis=None):
             rec.record_epochs_file = ""
             dirty.add(subj.name)
         for subj in staged.subjects:
-            if subj.recordings and (pre_changed or epoch_changed or subj.name in dirty):
-                dirty.add(subj.name)
+            for rec in subj.recordings:
+                prep_stale = pj.preprocessing_change_affects(rec, pre_fields)
+                if prep_stale:
+                    rec.status = pj.REC_RAW
+                if prep_stale or epoch_changed:
+                    rec.record_epochs_file = ""
+                    dirty.add(subj.name)
+            if subj.name in dirty:
                 subj.status,subj.epochs_file,subj.n_trials=pj.STATUS_RAW,"",{}
-                if pre_changed or epoch_changed:
-                    for rec in subj.recordings:
-                        rec.record_epochs_file = ""
-                if pre_changed:
-                    for rec in subj.recordings: rec.status=pj.REC_RAW
         staged.save()
     except Exception:
         for f in created: f.unlink(missing_ok=True)
@@ -432,7 +434,7 @@ def apply_selected(host, proposals, transient, *, record_analysis=None):
         page.ica.exclude = sorted(marks)
         page.excl.setText((", ".join(map(str, sorted(marks))) or "无") if updated.ica_manual else "")
         page.refresh_component_maps()
-    if pre_changed:
+    if pre_fields:
         page=host.pages["预处理"]
         page.raw=page.ica=page.raw_ica=page._sig=None
-    return pre_changed, bool(dirty)
+    return bool(pre_fields), bool(dirty)

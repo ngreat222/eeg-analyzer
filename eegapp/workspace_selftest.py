@@ -10,6 +10,127 @@ def _window(action, target="", **fields):
     return "work_window", dict(action=action, target=target, **fields)
 
 
+def batch_preprocessing_and_cnn(app, folder, *, train=True):
+    import mne
+    import numpy as np
+    from PySide6.QtCore import QSettings, Qt
+    from PySide6.QtWidgets import QToolBar
+    from . import compat
+    from .core import project as pj
+    from .ui.main_window import MainWindow
+    from .ui.report_page import export_new_report
+
+    project = pj.Project(str(Path(folder) / "批量预处理自检"))
+    source = compat.resource_path("sample_data", "eeglab_data.set")
+    records = [pj.add_raw_files(project, [source], subject=f"样例{i + 1}")[0] for i in range(2)]
+    for owner in project.subjects:
+        owner.locs = compat.resource_path("sample_data", "eeglab_chan32.locs")
+        owner.rename_from_locs = True
+    project.pipeline.ica = False
+    project.pipeline.h_freq = 25
+    project.pipeline.resample = 64
+    project.save()
+    window = MainWindow(QSettings(str(Path(folder) / "cnn-batch.ini"), QSettings.IniFormat))
+    window.setAttribute(Qt.WA_DontShowOnScreen)
+    window.resize(1400, 900)
+    window.show()
+
+    def run_and_wait(button):
+        app.processEvents()
+        assert button.isVisibleTo(window) and button.isEnabled(), button.text()
+        button.click()
+        deadline = time.monotonic() + 150
+        while window.runner.busy and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(.025)
+        app.processEvents()
+        assert not window.runner.busy, button.text()
+
+    try:
+        window.set_project(project, quiet=True)
+        app.processEvents()
+        assistant = window.assistant_button
+        assert any(t.isAncestorOf(assistant) for t in window.findChildren(QToolBar))
+        assert assistant.mapTo(window, assistant.rect().center()).x() > window.width() / 2
+        assistant.click()
+        assert window.assistant.isVisible()
+        assistant.click()
+        assert not window.assistant.isVisible()
+
+        window.area_buttons["prepare"].click()
+        window.nav_btns["批量预处理"].click()
+        batch = window.stack.currentWidget()
+        batch.check_all(True)
+        assert set(batch.selected_ids()) == {r.id for r in records}
+        run_and_wait(batch.run_button)
+        reopened = pj.Project.load(project.folder)
+        paths = []
+        for source_record in records:
+            _, rec = reopened.get_rec(source_record.id)
+            assert rec.clean_file and rec.source == source_record.source
+            path = Path(reopened.path(rec.clean_file))
+            assert path.is_file() and path.resolve() != Path(rec.source).resolve()
+            with mne.io.read_raw_fif(path, preload=False, verbose=False) as raw:
+                assert raw.n_times > 0 and np.isclose(raw.info["sfreq"], 64)
+            paths.append(path)
+        assert len(set(paths)) == 2
+
+        if not train:
+            return "右上角助手和两条连续记录的批量预处理均已验证。本机未配置 Braindecode 解释器，CNN 未测试。"
+        cohort = pj.make_demo_project(str(Path(folder) / "CNN自检"), n_subs=3, n_per_cond=12, sfreq=100)
+        window.set_project(cohort, quiet=True)
+        window.area_buttons["ai"].click()
+        cnn = window.pages["CNN"]
+        assert window.stack.currentWidget() is cnn
+        assert [cnn.architecture.itemText(i) for i in range(cnn.architecture.count())] == ["EEGNet", "ShallowFBCSPNet", "Deep4Net"]
+        cnn.architecture.setCurrentText("EEGNet")
+        cnn.epochs.setValue(2)
+        run_and_wait(cnn.run_btn)
+        res = window.reports[-1][1]
+        assert res.kind == "CNN" and res.params["训练试次"] > 0 and res.params["测试试次"] > 0
+        assert res.params["模型"] == res.params["官方模型类"] == "EEGNet" and res.params["Braindecode"]
+        assert set(res.params["训练被试"]).isdisjoint(res.params["测试被试"])
+        matrix = np.asarray(res.arrays["confusion_matrix"])
+        assert matrix.shape == (2, 2) and matrix.sum() == res.params["测试试次"]
+        exported = Path(export_new_report(Path(cohort.folder), cohort.name, [window.reports[-1]]))
+        assert "EEGNet" in exported.read_text(encoding="utf-8") and list((exported.parent / "图").glob("*.png"))
+        return "右上角助手可切换，两条 EEGLAB 示例分别生成 64 Hz 干净连续记录，CNN 跨被试留出训练并导出混淆矩阵报告"
+    finally:
+        window.close()
+
+
+def batch_reports(app, folder):
+    from PySide6.QtCore import QSettings, Qt
+    from .core import project as pj
+    from .ui.main_window import MainWindow
+
+    project = pj.make_demo_project(str(Path(folder) / "批量示例"), n_subs=2, n_per_cond=8, sfreq=100)
+    window = MainWindow(QSettings(str(Path(folder) / "batch.ini"), QSettings.IniFormat))
+    window.setAttribute(Qt.WA_DontShowOnScreen)
+    window.show()
+    try:
+        window.set_project(project, quiet=True)
+        window.area_buttons["analysis"].click()
+        window.nav_btns["批量分析"].click()
+        page = window.stack.currentWidget()
+        page.check_all(True)
+        page.tfr_box.setChecked(True)
+        page.run_button.click()
+        deadline = time.monotonic() + 120
+        while window.runner.busy and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(.025)
+        app.processEvents()
+        assert not window.runner.busy and page.history_folder
+        root = page.history_folder
+        jobs = json.loads((root / "批次.json").read_text(encoding="utf-8"))["jobs"]
+        assert len(jobs) == 4 and all(j["status"] == "完成" and (root / j["report"]).is_file() for j in jobs)
+        assert (root / "指标汇总.csv").is_file() and (root / "index.html").is_file()
+        return "两名示例被试逐条完成 ERP 和时频，四份报告、批次索引和指标汇总已写入磁盘"
+    finally:
+        window.close()
+
+
 def single_steps(app, folder):
     from PySide6.QtCore import QSettings, Qt
     from PySide6.QtWidgets import QPushButton
@@ -67,8 +188,31 @@ def single_steps(app, folder):
             assert other_scope.epochs(other_subject.name).info["sfreq"] == 128
         restored = pj.Project.load(project.folder)
         window.set_project(restored, quiet=True)
-        window.goto("ERP")
+        window.goto("预处理", record.id)
+        pre.steps.entries["坏导"].action.click()
+        assert pre.content.currentIndex() == 0 and pre.steps.expanded_name == "坏导"
+        assert pre.steps.isAncestorOf(pre.bads) and pre.bads.isVisibleTo(pre)
+        pre.steps.entries["坏导"].action.click()
+        assert pre.steps.expanded_name is None and not pre.bads.isVisibleTo(pre)
+        pre.step_picker.setCurrentText("重采样")
+        pre.step_settings_btn.click()
+        assert pre.content.currentIndex() == 0 and pre.work_tabs.currentIndex() == 0
+        assert pre.single_card.isAncestorOf(pre.rs) and pre.rs.isVisibleTo(pre)
+        window.area_buttons["analysis"].click()
         erp = window.pages["ERP"]
+        assert window.stack.currentWidget() is erp and erp.selected_record_id() == record.id
+        window.area_buttons["ai"].click()
+        assert window.stack.currentWidget() is window.pages["CNN"] and window.assistant is None
+        window.assistant_button.click()
+        assert window.work_area.isVisible() and window.assistant.isVisible()
+        window.work_action.setChecked(False)
+        assert not window.work_area.isVisible() and window.assistant.isVisible()
+        window.area_buttons["prepare"].click()
+        assert window.stack.currentWidget() is pre and pre.recs.currentData() == record.id
+        assert pre.rs.isVisibleTo(pre) and pre.step_picker.currentText() == "重采样"
+        window.area_buttons["analysis"].click()
+        assert window.stack.currentWidget() is erp
+        assert erp.selected_record_id() == record.id
         assert erp.select_record_scope(other.id) and all("图像" not in c for c in erp.conds.names())
         assert erp.select_record_scope(record.id) and all("文本" not in c for c in erp.conds.names())
         erp.test.setCurrentText("不做检验")
@@ -250,7 +394,7 @@ def check_saved_controls(app, folder):
 def _scenario(records):
     source, target, other = records
     snapshot = yield _window("inspect")
-    pages = ("项目", "预处理", "事件", "ERP", "时频", "解码", "RSA", "报告")
+    pages = ("项目", "预处理", "批量预处理", "事件", "ERP", "时频", "解码", "RSA", "CNN", "批量分析", "报告")
     assert set(snapshot["可打开页面"]) == set(pages)
     for name in pages:
         snapshot = yield _window("open", name)
@@ -369,7 +513,7 @@ def run(app, folder):
                 assert actual.to_dict("records") == source_table.to_dict("records"), rec.id
         assert len(panel.proposals) == 1
         _dialog_checks(app, window, other, project)
-        return "8 页可导航，ERP 与时频按确认的条件完成计算，跨记录事件只写入勾选的目标，助手填写弹窗并经确认写回"
+        return "工作页可导航，包含 CNN、批量预处理与批量分析；ERP 与时频按确认的条件完成计算，跨记录事件只写入勾选的目标"
     finally:
         timer.stop()
         window.close()

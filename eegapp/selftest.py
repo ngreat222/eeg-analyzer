@@ -5,9 +5,30 @@
 """
 import os
 import shutil
+import sys
 import tempfile
 import time
 import traceback
+
+
+def check_credential_vault():
+    import secrets
+    from .core import credentials
+
+    provider = "BIAP selftest"
+    base = "https://" + secrets.token_hex(12) + ".invalid/v1"
+    first, second = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    try:
+        assert not credentials.read_key(provider, base)
+        credentials.write_key(provider, base, first)
+        assert credentials.read_key(provider, base) == first
+        assert not credentials.read_key(provider, base + "/other")
+        credentials.write_key(provider, base, second)
+        assert credentials.read_key(provider, base) == second
+    finally:
+        credentials.delete_key(provider, base)
+    assert not credentials.read_key(provider, base)
+    return "系统凭据库保存、读取、地址隔离、替换和移除通过"
 
 
 def report_review(app, folder):
@@ -723,11 +744,19 @@ def run(out_path):
     check("界面、报告导出、Qt 波形浏览器", ui)
     check("报告范围、方法说明与复算", lambda: report_review(app, tmp))
     from . import agent_selftest
+    if sys.platform in ("win32", "darwin"):
+        check("AI 连接密钥存储", check_credential_vault)
     check("助手 ICA 图片复核与选择性保存（模拟模型回复）", lambda: agent_selftest.ica_review(app, tmp))
     check("助手操作真实波形窗并保存标记", lambda: agent_selftest.waveform_assistant(app, tmp))
     check("AI 助手项目操作（模拟模型回复）", lambda: agent_selftest.run(app, tmp))
     check("AI 工作流时频参数修正到导出（模拟模型回复）", lambda: agent_selftest.tfr_parameter_recovery(app, tmp))
     from . import workspace_selftest
+    mac_without_runtime = (sys.platform == "darwin" and getattr(sys, "frozen", False)
+                           and not os.environ.get("BIAP_BRAIN_PYTHON")
+                           and not os.path.isfile(os.path.join(os.path.dirname(sys.executable), "brain-runtime/bin/python3")))
+    check("批量预处理" if mac_without_runtime else "批量预处理与本地 CNN 实训",
+          lambda: workspace_selftest.batch_preprocessing_and_cnn(app, tmp, train=not mac_without_runtime))
+    check("批量分析与逐条报告", lambda: workspace_selftest.batch_reports(app, tmp))
     check("独立处理、按记录分段与 ERP", lambda: workspace_selftest.single_steps(app, tmp))
     check("预处理流程与结果回看", lambda: workspace_selftest.check_preprocess_views(app, tmp))
     check("分析与分段控件持久化", lambda: workspace_selftest.check_saved_controls(app, tmp))

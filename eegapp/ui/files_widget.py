@@ -79,7 +79,7 @@ class ConditionDialog(QDialog):
         form2.addRow("事件名 / 变量名", self.key)
         lay.addLayout(form2)
         lay.addWidget(note("-epo.fif 文件：选要用的事件（留空 = 全部试次）。"
-                           ".mat / .h5 / .npz 文件：选存数据的变量名，例如手册的 data、data_first。"))
+                           ".mat / .h5 / .npz 文件：选择保存脑电数组的变量，例如 data 或 data_first。"))
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept_if_ok)
         bb.rejected.connect(self.reject)

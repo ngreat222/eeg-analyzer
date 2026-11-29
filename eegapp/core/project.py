@@ -841,10 +841,6 @@ def auto_exclude(ica, raw, pipe=None, log=print):
         return []
 
 
-def clean_path(project, rec):
-    return os.path.join("clean", f"{rec.id}-raw.fif")
-
-
 def has_continuous_result(project, rec):
     snapshot = rec.step_history and rec.step_history[-1]["output"] == rec.clean_file
     return bool((rec.status == REC_DONE or snapshot) and rec.clean_file and os.path.isfile(project.path(rec.clean_file)))
@@ -877,6 +873,33 @@ _STEP_FIELDS = {
     "重采样": ("resample",), "坏道插值": ("interpolate",), "重参考": ("reref","reref_channels"),
     "ICA": ("ica_method","ica_n","ica_auto_eog"),
 }
+
+def preprocessing_change_affects(rec, fields):
+    """Check a saved result's actual inputs before invalidating its dependent epochs."""
+    fields = set(fields) - {"segment_limit_uv"}
+    if not fields:
+        return False
+    history = rec.step_history
+    if not history or history[-1].get("output") != rec.clean_file:
+        return True
+    # A chain starting from another saved FIF may inherit a full pipeline.
+    if rec.status == REC_DONE:
+        return True
+    previous = ""
+    used = {"montage", "locs", "rename_from_locs", "non_eeg", "bads", "bad_segments"}
+    ica_marks = {"ica_manual", "ica_exclude", "reviewed_ica"}
+    known = used | ica_marks | {"order", "ica"} | {key for keys in _STEP_FIELDS.values() for key in keys}
+    if fields - known:
+        return True
+    for entry in history:
+        step = entry.get("step")
+        if step not in _STEP_FIELDS or entry.get("input") != previous or not entry.get("output"):
+            return True
+        previous = entry["output"]
+        used.update(_STEP_FIELDS[step])
+        if step == "ICA":
+            used.update(ica_marks)
+    return bool(fields & used)
 
 
 def _step_base(rec, step, source):
@@ -929,11 +952,8 @@ def open_step_input(project, subj, rec, step, *, source="auto", log=print):
     return _read_step_base(project, subj, rec, input_file, history, log)
 
 
-def preprocess_step(project, subj, rec, step, *, source="auto", log=print):
-    """Run one operation, save a new continuous FIF and atomically publish its project pointer."""
+def _stage_continuous(project, subj, rec):
     from copy import copy, deepcopy
-    from pathlib import Path
-    from tempfile import mkdtemp
 
     owner, current = project.get_rec(rec.id)
     if owner is not subj or current is not rec:
@@ -941,6 +961,47 @@ def preprocess_step(project, subj, rec, step, *, source="auto", log=print):
     staged = copy(project)
     staged.pipeline = deepcopy(project.pipeline)
     staged.subjects = deepcopy(project.subjects)
+    return staged
+
+
+def _save_continuous(project, staged, subj, rec, raw, *, single_step):
+    """Keep previous FIFs, including split files, valid until the manifest points to a complete new result."""
+    from pathlib import Path
+    from tempfile import mkdtemp
+
+    subject, target = staged.get_rec(rec.id)
+    parent = Path(project.folder) / "clean" / ("steps" if single_step else "records")
+    parent.mkdir(parents=True, exist_ok=True)
+    destination = Path(mkdtemp(dir=parent))
+    path = destination / "signal-raw.fif"
+    target.clean_file = os.path.relpath(path, project.folder)
+    if single_step:
+        target.step_history[-1]["output"] = target.clean_file
+    target.record_epochs_file = ""
+    subject.status, subject.epochs_file, subject.n_trials = STATUS_RAW, "", {}
+    try:
+        raw.save(path, fmt="single", verbose=False)
+        if project._saved_bytes != staged._saved_bytes:
+            raise ValueError("计算期间项目已修改，请核对后重新运行。")
+        staged.save()
+    except Exception:
+        # This directory was created for this result only. It may contain multiple split FIFs.
+        for part in destination.iterdir():
+            part.unlink()
+        destination.rmdir()
+        raise
+    project._saved_bytes = staged._saved_bytes
+    for key in ("step_history", "clean_file", "status", "processed_ica", "ica_exclude", "record_epochs_file"):
+        setattr(rec, key, getattr(target, key))
+    subj.status, subj.epochs_file, subj.n_trials = subject.status, "", {}
+    project._cache.pop(subj.name, None)
+
+
+def preprocess_step(project, subj, rec, step, *, source="auto", log=print):
+    """Run one operation, save a new continuous FIF and atomically publish its project pointer."""
+    from copy import deepcopy
+
+    staged = _stage_continuous(project, subj, rec)
     subject, target = staged.get_rec(rec.id)
     pipe = staged.pipeline
     input_file, history, input_ica = _step_base(target, step, source)
@@ -968,56 +1029,36 @@ def preprocess_step(project, subj, rec, step, *, source="auto", log=print):
                 raise ValueError("请开启插值、标记坏导并设置电极位置。")
         filter_raw(raw, pipe, log=log, only_step=step)
     _drop_event_annotations(raw)
-    parent = Path(project.folder) / "clean" / "steps"
-    parent.mkdir(parents=True, exist_ok=True)
-    destination = Path(mkdtemp(dir=parent))
-    path = destination / "signal-raw.fif"
-    rel = os.path.relpath(path, staged.folder)
-    entry = dict(step=step, input=input_file, input_ica=input_ica, output=rel, params=params,
+    entry = dict(step=step, input=input_file, input_ica=input_ica, params=params,
                  bads=list(target.bads), bad_segments=deepcopy(target.bad_segments))
     target.step_history = [*history, entry]
-    target.clean_file, target.status, target.processed_ica = rel, REC_PARTIAL, details
-    target.record_epochs_file = ""
-    subject.status, subject.epochs_file, subject.n_trials = STATUS_RAW, "", {}
-    try:
-        raw.save(path, fmt="single", verbose=False)
-        if project._saved_bytes != staged._saved_bytes:
-            raise ValueError("计算期间项目已修改，请核对后重新运行该步骤。")
-        staged.save()
-    except Exception:
-        # MNE may create split FIFs for large recordings. This directory was
-        # created exclusively for this invocation and has not been published.
-        for file in destination.iterdir():
-            file.unlink()
-        destination.rmdir()
-        raise
-    project._saved_bytes = staged._saved_bytes
-    for key in ("step_history","clean_file","status","processed_ica","ica_exclude","record_epochs_file"):
-        setattr(rec, key, getattr(target, key))
-    subj.status, subj.epochs_file, subj.n_trials = subject.status, "", {}
-    project._cache.pop(subj.name, None)
-    log(f"{rec.id}：已单独完成「{step}」，已保存 {rel}")
+    target.status, target.processed_ica = REC_PARTIAL, details
+    _save_continuous(project, staged, subj, rec, raw, single_step=True)
+    log(f"{rec.id}：已单独完成「{step}」，已保存 {rec.clean_file}")
     return raw
 
 
 def preprocess_recording(project, subj, rec, raw=None, ica=None, log=print):
     """预处理一条连续数据并保存。raw/ica 可传入界面里已经检查过的对象（raw 必须已滤波）。"""
-    pipe = project.pipeline
-    if raw is None:
-        raw, _ = open_raw(subj, rec, pipe, log=log)
-        filter_raw(raw, pipe, log=log)
-    details = _remove_ica(raw, pipe, rec, ica, log) if pipe.ica else {"mode":"disabled","exclude":[]}
-    _drop_event_annotations(raw)
-    rel = clean_path(project, rec)
-    os.makedirs(os.path.join(project.folder, "clean"), exist_ok=True)
-    raw.save(project.path(rel), overwrite=True, fmt="single", verbose=False)
-    rec.processed_ica = details
-    if pipe.ica:
-        rec.ica_exclude = details["exclude"]
-    rec.step_history = []
-    rec.record_epochs_file = ""
-    rec.clean_file = rel
-    rec.status = REC_DONE
+    staged = _stage_continuous(project, subj, rec)
+    subject, target = staged.get_rec(rec.id)
+    pipe = staged.pipeline
+    owns_raw = raw is None
+    try:
+        if owns_raw:
+            raw, _ = open_raw(subject, target, pipe, log=log)
+            filter_raw(raw, pipe, log=log)
+        details = _remove_ica(raw, pipe, target, ica, log) if pipe.ica else {"mode":"disabled","exclude":[]}
+        _drop_event_annotations(raw)
+        target.processed_ica = details
+        if pipe.ica:
+            target.ica_exclude = details["exclude"]
+        target.step_history, target.status = [], REC_DONE
+        _save_continuous(project, staged, subj, rec, raw, single_step=False)
+    except Exception:
+        if owns_raw and raw is not None:
+            raw.close()
+        raise
     log(f"{rec.id}：预处理完成，{len(raw.ch_names)} 个通道，{raw.times[-1]:.0f} 秒")
     return raw
 

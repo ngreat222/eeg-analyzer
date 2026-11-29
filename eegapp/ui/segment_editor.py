@@ -16,11 +16,11 @@ from .widgets import btn, hbox, label
 class SegmentWaveform(QWidget):
     selected = Signal(float, float)
 
-    def __init__(self, raw, parent=None):
+    def __init__(self, raw=None, parent=None):
         super().__init__(parent)
         self.raw = raw
-        self.sf = float(raw.info["sfreq"])
-        self.duration = int(raw.n_times) / self.sf
+        self.sf = float(raw.info["sfreq"]) if raw is not None else 1.
+        self.duration = int(raw.n_times) / self.sf if raw is not None else 0.
         self.start, self.end = 0., self.duration
         self.names = []
         self.samples = np.empty((0, 0))
@@ -36,8 +36,12 @@ class SegmentWaveform(QWidget):
         left = min(self.raw.n_times - 1, max(0, round(start * self.sf)))
         right = min(self.raw.n_times, left + max(1, round(span * self.sf)))
         self.start, self.end = left / self.sf, right / self.sf
+        samples = self.raw.get_data(picks=names, start=left, stop=right) * 1e6 if names else np.empty((0,0))
+        self.set_samples(names, samples, amplitude)
+
+    def set_samples(self, names, samples, amplitude=None):
         self.names = names
-        self.samples = self.raw.get_data(picks=names, start=left, stop=right) * 1e6 if names else np.empty((0,0))
+        self.samples = samples
         self.amplitude = amplitude
         self.centers = []
         largest = 0.

@@ -73,6 +73,6 @@ def apply_window_theme(window, mode):
         report_page = window.pages["报告"]
         for picker in report_page.findChildren(QComboBox):
             picker.currentIndexChanged.emit(picker.currentIndex())
-        window.work_area.widget().update()
+        window.canvas.update()
     finally:
         window.setUpdatesEnabled(True)

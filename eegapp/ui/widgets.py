@@ -377,10 +377,10 @@ class EmptyState(QFrame):
         ic.setPixmap(icon(icon_name, C["on_soft"]).pixmap(28, 28))
         ic.setAlignment(Qt.AlignCenter)
         layout.addWidget(ic, 0, Qt.AlignHCenter)
-        heading = label(title, "H2", wrap=True)
+        heading = self.heading = label(title, "H2", wrap=True)
         heading.setAlignment(Qt.AlignCenter)
         layout.addWidget(heading)
-        description = label(body, "Sub", wrap=True)
+        description = self.description = label(body, "Sub", wrap=True)
         description.setMaximumWidth(440)
         description.setAlignment(Qt.AlignCenter)
         text_row = QHBoxLayout()
@@ -515,15 +515,56 @@ STEP_ICONS = {"done": ("mdi6.check-circle-outline", "ok"), "todo": ("mdi6.circle
 class StepRow(QFrame):
     def __init__(self, name, open_settings):
         super().__init__()
-        self.setObjectName("StepLink")
-        self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip(f"打开{name}设置")
-        self.action = btn("", lambda: open_settings(name), "ghost", "mdi6.chevron-right")
-        self.action.setAccessibleName(f"{name}设置")
-        self.action.setToolTip(self.toolTip())
+        self.name = name
+        self.state = None
+        self.action = None
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 7, 0, 7)
+        row.setSpacing(10)
+        self.status_icon = QLabel()
+        self.status_icon.setFixedWidth(20)
+        row.addWidget(self.status_icon, 0, Qt.AlignTop)
+        title = label(name)
+        title.setFixedWidth(64)
+        row.addWidget(title, 0, Qt.AlignTop)
+        self.description = label("", "Sub", wrap=True)
+        row.addWidget(self.description, 1)
+        self.status = label("", "Muted")
+        row.addWidget(self.status, 0, Qt.AlignTop)
+        if open_settings:
+            self.setObjectName("StepLink")
+            self.setCursor(Qt.PointingHandCursor)
+            self.action = btn("", lambda: open_settings(name), "ghost")
+            self.action.setCheckable(True)
+            self.action.setAccessibleName(f"{name}设置")
+            self.action.setFocusPolicy(Qt.StrongFocus)
+            row.addWidget(self.action)
+            for child in self.findChildren(QLabel):
+                child.setAttribute(Qt.WA_TransparentForMouseEvents)
+            self.set_expanded(False)
+
+    def set_expanded(self, expanded):
+        self.action.setChecked(expanded)
+        self.action.setIcon(icon("mdi6.chevron-down" if expanded else "mdi6.chevron-right"))
+        self.action.setIconSize(QSize(16, 16))
+        hint = f"{'收起' if expanded else '展开'}{self.name}设置"
+        self.setToolTip(hint)
+        self.action.setToolTip(hint)
+        self.action.setAccessibleDescription(hint)
+
+    def update_status(self, state, description, right):
+        if self.state != state:
+            icon_name, color = STEP_ICONS.get(state, STEP_ICONS["todo"])
+            self.status_icon.setProperty("themeGlyph", [icon_name, color, "17"])
+            self.status_icon.setPixmap(icon(icon_name, C[color]).pixmap(17, 17))
+            self.description.setStyleSheet(f"color:{C['muted'] if state == 'off' else C['text2']};font-size:13px;")
+            self.status.setStyleSheet(f"color:{C[color] if state in ('wait', 'warn') else C['muted']};font-size:12px;")
+            self.state = state
+        self.description.setText(description)
+        self.status.setText(right)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+        if self.action and event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
             self.action.click()
             event.accept()
             return
@@ -554,43 +595,62 @@ class StepList(QFrame):
         self.rows.setSpacing(0)
         self.lay.addLayout(self.rows)
         self.lay.addStretch()
+        self.entries = {}
+        self.expanded_name = None
+        self._detail = None
+
+    def clear_detail(self):
+        panel = self._detail
+        if self.expanded_name in self.entries:
+            self.entries[self.expanded_name].set_expanded(False)
+        self.expanded_name = None
+        self._detail = None
+        if panel is not None and self.rows.indexOf(panel) >= 0:
+            self.rows.removeWidget(panel)
+            # Hiding a focused editor can synchronously save its value and refresh the list.
+            panel.hide()
+
+    def set_detail(self, name, panel):
+        """Place the shared editor immediately after its heading, as a sibling of the row."""
+        entry = self.entries.get(name)
+        if entry is None or entry.action is None:
+            return False
+        if self.expanded_name != name or self._detail is not panel:
+            self.clear_detail()
+            self.expanded_name = name
+            self._detail = panel
+            entry.set_expanded(True)
+        position = self.rows.indexOf(entry) + 1
+        if self.rows.indexOf(panel) != position:
+            self.rows.insertWidget(position, panel)
+        panel.show()
+        return True
 
     def set(self, steps):
         """steps: [(状态, 名称, 说明, 右侧文字)]，状态取 done / todo / wait / warn / off。"""
-        while self.rows.count():
-            it = self.rows.takeAt(0)
-            old = it.widget()
-            if old is not None:
-                old.hide()
-                old.setParent(None)
-                old.deleteLater()
+        steps = tuple(steps)
+        names = {name for _, name, _, _ in steps}
+        if self.expanded_name is not None and self.expanded_name not in names:
+            self.clear_detail()
+        for removed in self.entries.keys() - names:
+            row = self.entries.pop(removed)
+            self.rows.removeWidget(row)
+            row.hide()
+            row.deleteLater()
+        position = 0
         for state, name, desc, right in steps:
-            editable = name in {"通道", "坏段", "滤波", "坏导", "ICA"}
-            w = StepRow(name, self.section_requested.emit) if editable else QWidget()
-            h = QHBoxLayout(w)
-            h.setContentsMargins(0, 7, 0, 7)
-            h.setSpacing(10)
-            ic_name, col = STEP_ICONS.get(state, STEP_ICONS["todo"])
-            ic = QLabel()
-            ic.setProperty("themeGlyph", [ic_name, col, "17"])
-            ic.setPixmap(icon(ic_name, C[col]).pixmap(17, 17))
-            ic.setFixedWidth(20)
-            h.addWidget(ic, 0, Qt.AlignTop)
-            n = label(name)
-            n.setFixedWidth(64)
-            n.setStyleSheet(f"color:{C['text']};")
-            h.addWidget(n, 0, Qt.AlignTop)
-            d = label(desc, "Sub", wrap=True)
-            d.setStyleSheet(f"color:{C['text2'] if state != 'off' else C['muted']};font-size:13px;")
-            h.addWidget(d, 1)
-            r = label(right, "Muted")
-            r.setStyleSheet(f"color:{C[col] if state in ('wait', 'warn') else C['muted']};font-size:12px;")
-            h.addWidget(r, 0, Qt.AlignTop)
-            if editable:
-                h.addWidget(w.action)
-                for child in w.findChildren(QLabel):
-                    child.setAttribute(Qt.WA_TransparentForMouseEvents)
-            self.rows.addWidget(w)
+            if name not in self.entries:
+                editable = name in {"通道", "坏段", "滤波", "坏导", "ICA"}
+                self.entries[name] = StepRow(name, self.section_requested.emit if editable else None)
+            entry = self.entries[name]
+            if self.rows.indexOf(entry) != position:
+                self.rows.insertWidget(position, entry)
+            entry.update_status(state, desc, right)
+            position += 1
+            if name == self.expanded_name:
+                if self.rows.indexOf(self._detail) != position:
+                    self.rows.insertWidget(position, self._detail)
+                position += 1
 
 
 def side_list(width=200):

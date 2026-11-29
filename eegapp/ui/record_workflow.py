@@ -20,13 +20,15 @@ from .widgets import CheckList, fig_png_bytes
 
 def current_record(host):
     page = host.stack.currentWidget()
+    if not host.project:
+        return None
     if hasattr(page, "recs"):
         return page.recs.currentData()
     if hasattr(page, "selected_record_id") and not page.record_scope:
-        selected = page.selected_record_id()
+        scope, selected = page.navigation_scope()
         if selected:
             return selected
-        subject = host.project.find(page.scope.currentData()) if page.scope.currentData() else None
+        subject = host.project.find(scope) if scope else None
         if subject and len(subject.recordings) == 1:
             return subject.recordings[0].id
         return None
@@ -438,7 +440,9 @@ class RecordWorkflow:
                         raise ValueError(f"当前任务处理 {self.rid}，下一步是{page_name}。要另行运行，请先结束当前记录任务。")
                     reply.put({"执行当前步骤":True, "记录":self.rid, "下一步":expected})
                     return
-                if op == "press" and ("批量处理全部" in title or "批量分段全部" in title):
+                starts_batch = (location[0] in ("批量分析", "批量预处理")
+                                and widget is getattr(page, "run_button", None))
+                if op == "press" and (starts_batch or "批量处理全部" in title or "批量分段全部" in title):
                     raise ValueError("批量运行涉及其他记录。请先结束单记录任务，再从工作窗口启动批量操作。")
         if action == "open" and workspace.surface() is self.host.stack.currentWidget():
             from .main_window import NAV_TEXT

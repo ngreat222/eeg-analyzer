@@ -84,6 +84,7 @@ def main():
         "--icon", os.path.join(HERE, "assets", "icon.icns" if IS_MAC else "icon.ico"),
         "--add-data", f"{os.path.join(HERE, 'sample_data')}{sep}sample_data",
         "--add-data", f"{os.path.join(HERE, 'assets')}{sep}assets",
+        "--add-data", f"{os.path.join(HERE, 'eegapp', 'core', 'braindecode_worker.py')}{sep}eegapp/core",
         "--paths", HERE,
         "--contents-directory", "_internal",
     ]
@@ -105,6 +106,8 @@ def main():
     out = os.path.join(DIST, NAME)
     if os.name == "nt":
         check_windows_icu(out)
+        from scripts.build_brain_runtime import include_windows_runtime
+        include_windows_runtime(out)
     for f in ("使用说明.md",):
         src = os.path.join(HERE, f)
         if os.path.exists(src):
@@ -159,6 +162,9 @@ def make_installer(dist=None):
     from eegapp import __version__
     dist = dist or os.path.join(DIST, NAME)
     check_windows_icu(dist)
+    if not os.path.isfile(os.path.join(dist, "brain-runtime", "runtime-packages.json")):
+        from scripts.build_brain_runtime import include_windows_runtime
+        include_windows_runtime(dist)
     iscc = next((p for p in ISCC if p and os.path.exists(p)), None)
     if not iscc:
         print("没找到 Inno Setup 的 ISCC.exe，跳过安装包。可以从 https://jrsoftware.org 安装后再运行。")

@@ -294,7 +294,8 @@ class WorkWindow:
                     return
             navigation = widget in (getattr(page, "side_button", None), self.host.log_btn) or title in (
                 "选择分析参数", "返回工作区", "按固定间隔生成…", "手动输入时间…", "从表格导入…", "从通道读取…")
-            if not navigation and not title.startswith(("运行 ERP", "运行时频", "运行解码", "运行 RSA")):
+            analysis_run = page in (self.host.pages[k] for k in ("ERP", "时频", "解码", "RSA")) and widget is page.run_btn
+            if not navigation and not analysis_run:
                 if not self.approve(location, title, "执行此操作。需要选择文件或确认内容时，请在 BIAP 对话框中完成。"):
                     reply.put({"状态":"用户未采用，请保留原状"})
                     return

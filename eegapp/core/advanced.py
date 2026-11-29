@@ -308,7 +308,8 @@ def iem(dd, time_win, nfolds, is_circular, num_perm, progress=None):
             x = dd.data[s, :, :, t * time_win:(t + 1) * time_win].mean(axis=2)
             y = dd.labels[s].astype(int)
             pred, _, _, _ = IEM(x, y, stim_max=stim_max, nfolds=nfolds, is_circular=is_circular, **extra)
-            mae[s, t] = np.mean(np.abs(circ_diff(pred, y, stim_max)))
+            errors = circ_diff(pred, y, stim_max) if is_circular else pred - y
+            mae[s, t] = np.mean(np.abs(errors))
         if progress:
             progress(f"IEM：时间窗 {t + 1}/{n_w}")
     null = permutation(dd.labels[-1].astype(int), stim_max=stim_max, num_perm=num_perm,

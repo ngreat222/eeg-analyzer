@@ -8,7 +8,7 @@ from copy import copy
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
-                               QHeaderView, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+                               QHeaderView, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import analysis, events as ev, project as pj, reading
@@ -16,6 +16,7 @@ from .. import theme
 from ..theme import C
 from .base import BasePage
 from .common import combo, fspin, ispin, line, log
+from .project_page import analysis_target
 from .widgets import (Card, CheckList, FigureCard, MetricGrid, btn, checkbox, hbox, icon, label, side_list)
 
 NONE = "（不用）"
@@ -23,7 +24,7 @@ NONE = "（不用）"
 
 class EventsPage(BasePage):
     title = "事件与分段"
-    subtitle = "事件和数据分开保存，随时可以添加、改名；没有事件也能按固定长度分段"
+    subtitle = "围绕刺激、反应或任务开始的时刻切出试次。连续观看或静息记录也可以按固定时长切段。"
 
     def __init__(self, ctx):
         super().__init__(ctx)
@@ -41,8 +42,9 @@ class EventsPage(BasePage):
         cl.addWidget(self.head)
         self.metrics = MetricGrid(3)
         cl.addWidget(self.metrics)
-        kinds = Card("事件种类", "选中一行或几行，可在「参数设置 → 整理」中平移或删除；名字以 BAD_ 开头的表示坏段，分段时跳过")
-        kinds.head.addWidget(btn("在波形上标事件", self.mark_on_wave, None, "mdi6.cursor-default-click-outline"))
+        kinds = Card("实验事件", "选择事件名称，可以在「参数设置 → 整理」中改名、平移或删除。")
+        self.mark_button = btn("在波形上标事件", self.mark_on_wave, None, "mdi6.cursor-default-click-outline")
+        kinds.head.addWidget(self.mark_button)
         self.kinds = QTableWidget(0, 3)
         self.kinds.setHorizontalHeaderLabels(["事件", "个数", "第一次出现（秒）"])
         self.kinds.verticalHeader().setVisible(False)
@@ -54,14 +56,22 @@ class EventsPage(BasePage):
         cl.addWidget(kinds)
         self.fig_slot = QVBoxLayout()
         cl.addLayout(self.fig_slot)
-        self.empty = label("这条记录还没有事件。到「参数设置 → 添加事件」选择添加方式；"
-                           "只做静息态或频谱分析的话，也可以不加事件，分段方式选“固定长度”。", "Sub", wrap=True)
+        self.empty = label("这条记录还没有实验事件。比较刺激或行为时，请先添加事件。"
+                           "按时长分析连续记录时，可在分段设置中选择固定长度。", "Sub", wrap=True)
         cl.addWidget(self.empty)
+        self.empty_choices = QWidget()
+        choices = QHBoxLayout(self.empty_choices)
+        choices.setContentsMargins(0, 0, 0, 0)
+        choices.addWidget(btn("添加实验事件", lambda: self._open_group("添加事件"), None, "mdi6.plus"))
+        choices.addWidget(btn("设置分段方式", lambda: self._open_group("分段"), None, "mdi6.content-cut"))
+        choices.addStretch()
+        cl.addWidget(self.empty_choices)
         cl.addStretch(1)
         sc.setWidget(inner)
         self.body.addWidget(sc, 1)
         self._fig = None
         self._headers = {}
+        self._record_event_names = None
         self._last_table = None      # (示例数据, 示例表格, 导入方式)
 
         s = self.section("添加事件")
@@ -86,6 +96,7 @@ class EventsPage(BasePage):
         s = self.section("分段")
         self.epoch_input = s.row("当前记录的输入", combo([]))
         self.epoch_input.setAccessibleName("当前记录的分段输入")
+        self.epoch_input.currentIndexChanged.connect(self._update_epoch_action)
         self.mode = s.row("分段方式", combo([pj.EPOCH_EVENTS, pj.EPOCH_FIXED]))
         self.mode.currentTextChanged.connect(self._mode_changed)
         self.ev_list = s.row("用哪些事件", CheckList(140))
@@ -99,9 +110,14 @@ class EventsPage(BasePage):
         self.rej = s.row("振幅剔除（峰峰值）", fspin(150, 0, 1e5, 10, 0, " µV"))
         s.widget(label("0 表示不剔除。剔除太多时，结果里会列出“剔除最多的通道”，通常把它标成坏导更好。", "Muted", wrap=True))
         self.end_side()
-        self.action_row(btn("只分段当前记录", self.epoch_record, "primary", "mdi6.content-cut"),
-                        btn("分段这个被试", self.epoch_one, None, "mdi6.account-outline"),
-                        btn("批量分段全部", self.epoch_all, None, "mdi6.lightning-bolt-outline"))
+        self.epoch_button = btn("只分段当前记录", self.epoch_record, "primary", "mdi6.content-cut")
+        self.batch_button = btn("其他分段范围", None, None, "mdi6.dots-horizontal")
+        scopes = QMenu(self.batch_button)
+        scopes.addAction("合并这名被试已处理的记录并分段", self.epoch_one)
+        scopes.addAction("按被试批量分段已处理的记录", self.epoch_all)
+        self.batch_button.setMenu(scopes)
+        self.analysis_button = btn("打开分析", self._open_analysis, None, "mdi6.chart-line")
+        self.action_row(self.batch_button, self.epoch_button, self.analysis_button)
         self._mode_changed(self.mode.currentText())
         self._bound_project = None
         self._loading_settings = False
@@ -117,6 +133,16 @@ class EventsPage(BasePage):
         self.ev_list.itemChanged.connect(lambda _: self._edited("events"))
 
     # ------------------------------------------------------------ 设置
+    def _open_group(self, name):
+        self.group_picker.setCurrentText(name)
+        self.show_settings(True)
+
+    def _open_analysis(self):
+        cur = self._current()
+        scope = analysis_target(self.project, *cur) if cur else None
+        if scope:
+            self.ctx.open_analysis(**scope)
+
     def _mode_changed(self, m):
         fixed = m == pj.EPOCH_FIXED
         for w in (self.ev_list, self.tmin, self.tmax, self.bl_on, self.b0, self.b1):
@@ -146,6 +172,8 @@ class EventsPage(BasePage):
             QMessageBox.warning(self, "分段设置未保存", str(exc))
         else:
             self.ctx.statusBar().showMessage("已保存分段设置，下次分段时使用。", 3500)
+            self._update_analysis_button()
+        self._update_epoch_action()
 
     def _save_pipe(self, field=None):
         from .project_bridge import read_control
@@ -210,7 +238,7 @@ class EventsPage(BasePage):
         if p is not None:
             self._load_pipe()
             for s, r in p.recordings():
-                name = f"{s.name} · {r.condition}" if r.condition else s.name
+                name = " · ".join(dict.fromkeys(part for part in (s.name, r.condition, r.id) if part))
                 self.recs.addItem(name, r.id)
                 index = self.recs.count() - 1
                 self.recs.setItemData(index, r.source, Qt.ToolTipRole)
@@ -233,34 +261,39 @@ class EventsPage(BasePage):
 
     def _select(self, *_):
         cur = self._current()
+        self._update_analysis_button()
         if cur is None:
-            self.head.setText("项目里还没有原始数据，先到「项目」页导入")
-            self.metrics.set([])
-            self.kinds.setRowCount(0)
-            self._set_fig(None)
+            self._clear_record("项目里还没有连续记录，可到项目页导入。")
             return
         s, r = cur
         has_result = pj.has_continuous_result(self.project, r)
         old_key = getattr(self, "_input_key", None)
-        self._input_key = (self.project, r.id, r.clean_file, has_result)
+        self._input_key = (self.project, r.id, r.clean_file, r.status, has_result)
         if old_key != self._input_key:
             self.epoch_input.clear()
-            if has_result:
+            if has_result and r.status == pj.REC_RAW:
+                self.epoch_input.addItem("选择要使用的连续数据", None)
+            if has_result and r.status != pj.REC_RAW:
                 self.epoch_input.addItem(r.status + "的连续数据", "current")
             self.epoch_input.addItem("原始记录", "raw")
+            if has_result and r.status == pj.REC_RAW:
+                self.epoch_input.addItem("上次单步结果（处理设置已变更）", "current")
         try:
             df = self.project.events(r, log=log)
             h = self._header(r)
             self._refresh_event_choices()
         except Exception as e:  # noqa: BLE001
-            self.head.setText(f"{r.id}：读取失败 {e}")
+            self._clear_record(f"无法读取 {r.id}。请确认原始文件仍在导入位置。\n{e}")
             return
+        for control in (self.epoch_button, self.batch_button, self.mark_button, self.side_button):
+            control.setEnabled(True)
         self.head.setText(f"{s.name}" + (f" · {r.condition}" if r.condition else "") +
                           f"　　{h['dur']:.0f} 秒 · {h['sfreq']:g} Hz")
         items = ev.summary(df)
-        self.metrics.set([("事件", str(len(df)), f"{len([1 for n, _, _ in items if not ev.is_bad(n)])} 种"),
-                          ("坏段", str(int(df['description'].map(ev.is_bad).sum())) if len(df) else "0",
-                           "名字以 BAD_ 开头"),
+        n_bad_events = sum(count for name, count, _ in items if ev.is_bad(name))
+        n_events = len(df) - n_bad_events
+        self.metrics.set([("实验事件", str(n_events), f"{sum(not ev.is_bad(n) for n, _, _ in items)} 种"),
+                          ("预处理标记的坏段", str(len(r.bad_segments)), f"事件表内的坏段标记 {n_bad_events} 条"),
                           ("预处理", r.status, "可直接分段，或在参数设置中选择输入")])
         self.kinds.setRowCount(len(items))
         for i, (n, c, t0) in enumerate(items):
@@ -272,8 +305,50 @@ class EventsPage(BasePage):
         self.kinds.resizeColumnsToContents()
         self.kinds.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.kinds.setFixedHeight(min(40 + 32 * max(len(items), 1), 300))
-        self.empty.setVisible(not len(df))
+        self._record_event_names = {name for name, _, _ in items if not ev.is_bad(name)}
+        self._update_epoch_action()
         self._set_fig(ev.plot_timeline(df, h["dur"], "事件在记录中的位置") if len(df) else None)
+
+    def _update_epoch_action(self, *_):
+        if self._record_event_names is None:
+            self.epoch_button.setEnabled(False)
+            return
+        fixed = self.mode.currentText() == pj.EPOCH_FIXED
+        usable = fixed or bool(self._record_event_names.intersection(self.ev_list.checked()))
+        if not self._record_event_names:
+            message = ("当前选择了固定长度，可直接切段。" if fixed else
+                       "这条记录还没有实验事件。比较刺激或行为时，请先添加事件；按时长分析时可选择固定长度。")
+        else:
+            message = "当前分段设置没有选中这条记录的实验事件。请在分段设置中勾选需要的事件。"
+        if self.epoch_input.currentData() is None:
+            usable = False
+            message = "连续数据的处理设置已改动。可以返回重算这一步，或在分段设置中明确选择使用原始记录或上次结果。"
+        self.epoch_button.setEnabled(usable)
+        self.epoch_button.setToolTip("" if usable else message)
+        self.empty.setText(message)
+        self.empty.setVisible(not usable or not self._record_event_names)
+        self.empty_choices.setVisible(not usable)
+
+    def _update_analysis_button(self):
+        cur = self._current()
+        scope = analysis_target(self.project, *cur) if cur else None
+        self.analysis_button.setVisible(bool(scope))
+        if scope:
+            self.analysis_button.setText("分析这条记录" if "record_id" in scope else "分析这名被试的分段")
+
+    def _clear_record(self, message):
+        self._record_event_names = None
+        self.head.setText(message)
+        self.kinds.setRowCount(0)
+        self.metrics.set([])
+        self._set_fig(None)
+        self.empty.hide()
+        self.empty_choices.hide()
+        self.show_settings(False)
+        self._input_key = None
+        self.epoch_input.clear()
+        for control in (self.epoch_button, self.batch_button, self.mark_button, self.side_button):
+            control.setEnabled(False)
 
     def _set_fig(self, fig, title="时间线"):
         if self._fig is not None:

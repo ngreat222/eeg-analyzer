@@ -390,8 +390,22 @@ def decode(dd, method, navg, time_win, time_step, nfolds, nrepeats, use_cluster=
            n_iter=1000, stats_time=(0, 1), circular=True, num_perm=2000, n_jobs=1, log=print):
     n_sub = dd.data.shape[0]
     res = Result("解码", f"{method} · {dd.label_name} · {n_sub} 人")
-    res.params = dict(标签=dd.label_name, 类别=", ".join(dd.class_names), 方法=method, navg=navg,
-                      时间窗=time_win, 步长=time_step, 折数=nfolds, 重复=nrepeats)
+    res.params = dict(标签=dd.label_name, 类别=", ".join(dd.class_names), 方法=method,
+                      时间窗=time_win, 折数=nfolds)
+    if dd.n_classes < 2:
+        raise ValueError("请选择至少两个类别。")
+    if not 1 <= time_win <= dd.data.shape[-1]:
+        raise ValueError(f"每个分段有 {dd.data.shape[-1]} 个采样点。请缩短分析时间窗。")
+    if method == "反向编码模型 IEM":
+        if not 2 <= nfolds <= dd.data.shape[1]:
+            raise ValueError(f"本次每名被试有 {dd.data.shape[1]} 个试次，请调整交叉验证折数。")
+        res.params.update(特征空间="环形" if circular else "线性", 置换次数=num_perm)
+    elif method in ("逐时间点解码", "跨时间泛化"):
+        minimum = min(np.count_nonzero(row == level) for row in dd.labels for level in range(dd.n_classes))
+        if navg < 1 or nfolds < 2 or minimum < navg * nfolds:
+            raise ValueError(f"试次最少的类别有 {minimum} 个试次。按每 {navg} 个试次平均一次并做 "
+                             f"{nfolds} 折交叉验证，每类至少需要 {navg * nfolds} 个试次。请减少每组平均试次数或折数。")
+        res.params.update(navg=navg, 步长=time_step, 重复=nrepeats)
     chance = 1 / dd.n_classes
     if method == "逐时间点解码":
         acc = advanced.tbyt_decoding(dd, navg, time_win, time_step, nfolds, nrepeats, n_jobs=n_jobs)
@@ -418,7 +432,7 @@ def decode(dd, method, navg, time_win, time_step, nfolds, nrepeats, use_cluster=
         res.metrics += [("对角线峰值", f"{diag[k]:.1%}", f"{t[k] * 1000:.0f} ms，机会水平 {chance:.1%}")]
         res.arrays = dict(times=t, accuracy=acc)
     elif method == "反向编码模型 IEM":
-        t, mae, null = advanced.iem(dd, time_win, max(2, min(nfolds, 10)), circular, num_perm, progress=log)
+        t, mae, null = advanced.iem(dd, time_win, nfolds, circular, num_perm, progress=log)
         mask, ps = advanced.iem_stats(mae, null, p) if n_sub >= 2 else (None, None)
         res.figures.append(("IEM 重建", advanced.plot_iem(t, mae, null, mask, None,
                                                        f"{dd.label_name}：IEM 重建（ΔMAE 越大越好）")))
