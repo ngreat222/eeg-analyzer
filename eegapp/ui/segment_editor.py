@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
 from ..core import quality
 from .channel_selection import ChannelPicker
 from .common import fspin
+from .wave_scale import WaveScalePicker
 from .widgets import btn, hbox, label
 
 
@@ -26,6 +27,7 @@ class SegmentWaveform(QWidget):
         self.samples = np.empty((0, 0))
         self.lines = None
         self.amplitude = 100.
+        self.peak = self.automatic = 1.
         self.rows = []
         self.drag = None
         self.setMinimumSize(250, 110)
@@ -42,20 +44,33 @@ class SegmentWaveform(QWidget):
     def set_samples(self, names, samples, amplitude=None):
         self.names = names
         self.samples = samples
-        self.amplitude = amplitude
         self.centers = []
-        largest = 0.
+        deviations = []
         for row in self.samples:
             finite = row[np.isfinite(row)]
             center = float(np.median(finite)) if len(finite) else 0.
             self.centers.append(center)
             if len(finite):
-                largest = max(largest, float(np.max(np.abs(finite-center))))
-        if amplitude is None:
-            self.amplitude = max(1., largest)
-        self.lines = None
+                deviations.append(np.abs(finite-center))
+        finite = np.concatenate(deviations) if deviations else np.empty(0)
+        self.peak = float(finite.max()) if finite.size else 0.
+        self.automatic = max(1., float(np.percentile(finite, 98))) if finite.size else 1.
         self.drag = None
+        self.set_scale(amplitude)
+
+    def set_scale(self, amplitude):
+        if amplitude == "auto":
+            self.amplitude = self.automatic
+        elif amplitude is None or amplitude == "full":
+            self.amplitude = max(1., self.peak)
+        else:
+            self.amplitude = amplitude
+        self.lines = None
         self.update()
+
+    def scale_caption(self):
+        clipped = " · 超量程处限幅显示" if self.amplitude < self.peak else ""
+        return f"共享量程 ±{self.amplitude:g} µV{clipped}"
 
     def plot_rect(self):
         label_w = max((self.fontMetrics().horizontalAdvance(ch) for ch in self.names), default=35) + 12
@@ -192,11 +207,7 @@ class SegmentEditor(QDialog):
         if not self.names:
             raise ValueError("当前记录没有可显示的 EEG 通道。")
         self.set_channels(self.names)
-        self.scale = QComboBox()
-        self.scale.setAccessibleName("共享纵向量程")
-        self.scale.addItem("自动量程", None)
-        for amp in (25, 50, 100, 200, 500):
-            self.scale.addItem(f"±{amp} µV", amp)
+        self.scale = WaveScalePicker(page.record_wave.gain.preference)
         self.prev = btn("上一屏", lambda: self.shift(-1))
         self.next = btn("下一屏", lambda: self.shift(1))
         layout.addLayout(hbox(self.prev, self.next, label("起点"), self.position, self.span, "stretch"))
@@ -230,7 +241,7 @@ class SegmentEditor(QDialog):
         self.position.valueChanged.connect(self.draw_page)
         self.span.currentIndexChanged.connect(self.draw_page)
         self.channels.currentIndexChanged.connect(self.draw_page)
-        self.scale.currentIndexChanged.connect(self.draw_page)
+        self.scale.preference.changed.connect(self.rescale)
         self.table.itemChanged.connect(self.toggle_row)
         self.table.itemSelectionChanged.connect(self.enable_delete)
         self.table.cellDoubleClicked.connect(lambda row, _: self.position.setValue(self.rows[row][0]))
@@ -245,8 +256,15 @@ class SegmentEditor(QDialog):
         start = self.position.value()
         self.prev.setEnabled(start > 0)
         self.next.setEnabled(start < last-.0005)
-        self.wave.show_page(start, span, self.channels.currentData() or [], self.scale.currentData())
-        self.legend.setText(f"共享量程 ±{self.wave.amplitude:.3g} µV（各通道以本屏中位数居中） · 红色已选，黄色待复核")
+        self.wave.show_page(start, span, self.channels.currentData() or [], self.scale.preference.amplitude())
+        self.show_legend()
+
+    def rescale(self):
+        self.wave.set_scale(self.scale.preference.amplitude())
+        self.show_legend()
+
+    def show_legend(self):
+        self.legend.setText(f"{self.wave.scale_caption()}（各通道以本屏中位数居中） · 红色已选，黄色待复核")
 
     def set_channels(self, names):
         self.visible_names = list(names)

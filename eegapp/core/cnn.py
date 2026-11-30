@@ -7,7 +7,6 @@ from pathlib import Path
 import mne
 import numpy as np
 from matplotlib.figure import Figure
-from sklearn.model_selection import GroupShuffleSplit
 
 from .analysis import GROUP, Result
 from .project import read_epochs
@@ -113,6 +112,7 @@ def split_trials(y, subjects, origins, starts, durations, seed):
     all_rows = np.arange(n)
     n_classes = len(np.unique(y))
     if len(np.unique(subjects)) > 1:
+        from sklearn.model_selection import GroupShuffleSplit
         for train, test in GroupShuffleSplit(n_splits=96, test_size=.25, random_state=seed).split(all_rows, y, subjects):
             if len(np.unique(y[train])) == len(np.unique(y[test])) == n_classes:
                 return train, test, 0

@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 import mne
 import numpy as np
 from matplotlib.figure import Figure
-from scipy import stats as sps
 
 from . import advanced, group, stats
 from ..theme import C
@@ -112,6 +111,7 @@ def _sig_text(sig, times):
 
 def _compare_metrics(vals, paired):
     """vals: {条件: 一维数组}。返回 [(名称, 数值, 说明)]。"""
+    from scipy import stats as sps
     m = []
     for c, v in vals.items():
         detail = f"n={len(v)}"
@@ -240,6 +240,7 @@ BANDS = {"θ 4–8 Hz": (4, 8), "α 8–12 Hz": (8, 12), "β 12–30 Hz": (12, 3
 
 def tfr(project, scope, conditions, channels, fmin, fmax, fstep, cycles_div, baseline, win, metric_band,
         metric_win, do_stats=True, p=0.05, cluster_p=0.05, n_iter=500, decim=1, log=print):
+    from scipy import stats as sps
     if len(conditions) not in (1, 2):
         raise ValueError("时频分析请选择 1 个或 2 个条件")
     subs = _subjects(project, scope, conditions, log)

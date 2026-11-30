@@ -7,7 +7,6 @@ import unicodedata
 
 import mne
 import numpy as np
-from mne.preprocessing import ICA
 
 STANDARD_MONTAGES = [
     "standard_1020", "standard_1005", "biosemi16", "biosemi32", "biosemi64",
@@ -181,6 +180,7 @@ def interpolate_bads(raw, log=print):
 
 # ---------------------------------------------------------------- ICA（单元 17–22）
 def fit_ica(raw, n_components=None, method="fastica", hp=1.0, random_state=97, log=print):
+    from mne.preprocessing import ICA
     fit_params = None
     if method == "picard":
         fit_params = dict(ortho=False, extended=True)

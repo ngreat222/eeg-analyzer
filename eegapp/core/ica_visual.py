@@ -2,7 +2,6 @@
 import mne
 import numpy as np
 from matplotlib.figure import Figure
-from scipy.signal import welch
 
 
 def standardized(signal):
@@ -15,6 +14,7 @@ def standardized(signal):
 
 
 def draw_spectrum(ax, signal, sfreq):
+    from scipy.signal import welch
     valid = np.isfinite(signal)
     edges = np.flatnonzero(np.diff(np.r_[False, valid, False].astype(int))).reshape(-1, 2)
     window = min(len(signal), max(4, round(2 * sfreq)))

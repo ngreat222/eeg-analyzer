@@ -1,0 +1,54 @@
+import os
+import unittest
+from unittest.mock import patch
+
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QSplashScreen, QWidget
+
+from eegapp.compat import resource_path
+from eegapp.ui.wave_browser import open_browser
+
+
+class WaveBrowserBrand(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_icon_and_application_identity_before_first_show(self):
+        app = self.app
+        name, org, original_icon = app.applicationName(), app.organizationName(), app.windowIcon()
+        self.addCleanup(app.setWindowIcon, original_icon)
+        self.addCleanup(app.setApplicationName, name)
+        self.addCleanup(app.setOrganizationName, org)
+        icon = QIcon(resource_path("assets", "icon.png"))
+        app.setWindowIcon(icon)
+        seen = []
+
+        class Browser(QWidget):
+            def showEvent(self, event):
+                seen.append((self.windowIcon().cacheKey(), app.applicationName(), app.organizationName()))
+                super().showEvent(event)
+
+        def factory(**kwargs):
+            self.assertEqual(kwargs, dict(block=False, show=False, splash=False))
+            self.assertTrue(any(isinstance(w, QSplashScreen) and w.isVisible() for w in app.topLevelWidgets()))
+            app.setApplicationName("MNE-Python")
+            app.setOrganizationName("MNE")
+            return Browser()
+
+        browser = open_browser("ICA 成分波形", factory)
+        try:
+            self.assertEqual(seen, [(icon.cacheKey(), name, org)])
+            self.assertFalse(any(isinstance(w, QSplashScreen) and w.isVisible() for w in app.topLevelWidgets()))
+        finally:
+            browser.close()
+
+    def test_loader_closes_on_failure_and_missing_backend(self):
+        def fail(**_):
+            raise ValueError("test")
+        with self.assertRaises(ValueError):
+            open_browser("记录波形", fail)
+        self.assertFalse(any(isinstance(w, QSplashScreen) and w.isVisible() for w in self.app.topLevelWidgets()))
+        with patch("eegapp.ui.wave_browser.find_spec", return_value=None), self.assertRaisesRegex(RuntimeError, "mne-qt-browser"):
+            open_browser("记录波形", fail)

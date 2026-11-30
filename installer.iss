@@ -55,15 +55,14 @@ Name: "desktopicon"; Description: "在桌面创建快捷方式"; GroupDescriptio
 ; 升级时先清掉旧版的程序文件，避免新旧库混在一起
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\brain-runtime"
-Type: filesandordirs; Name: "{app}\brain-runtime"
 
 [Files]
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; IconFilename: "{app}\_internal\assets\icon.ico"
 Name: "{autoprograms}\{#MyAppName} 使用说明"; Filename: "{app}\使用说明.md"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; IconFilename: "{app}\_internal\assets\icon.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#MyAppExe}"; Description: "安装完成后打开{#MyAppName}"; Flags: nowait postinstall skipifsilent

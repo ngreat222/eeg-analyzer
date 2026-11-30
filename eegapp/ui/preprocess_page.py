@@ -138,7 +138,7 @@ class PreprocessPage(BasePage):
         overview = QWidget()
         sheet = QVBoxLayout(overview)
         sheet.setContentsMargins(1, 1, 1, 1)
-        self.record_wave = RecordWaveform()
+        self.record_wave = RecordWaveform(ctx.settings)
         self.timeline = RecordingTimeline()
         self.context_stat.parentWidget().hide()
         self.main.layout().itemAt(0).layout().addWidget(self.timeline, 0, Qt.AlignVCenter)
@@ -1153,7 +1153,8 @@ class PreprocessPage(BasePage):
                         if d > 0}
 
             original = intervals()
-            b = raw.plot(duration=10, n_channels=min(32, len(raw.ch_names)), block=False, show=True,
+            from .wave_browser import open_browser
+            b = open_browser("记录波形", raw.plot, duration=10, n_channels=min(32, len(raw.ch_names)),
                          theme=theme.BROWSER, title=f"{r.id} · 点通道名切换坏导，按 A 拖选坏段，关闭窗口时保存")
             dock = getattr(getattr(b, "mne", None), "fig_annotation", None)
             if hasattr(dock, "_add_description"):
@@ -1374,8 +1375,9 @@ class PreprocessPage(BasePage):
             original = self.marked_components()
             viewer_ica = self.ica.copy()
             viewer_ica.exclude = sorted(original)
-            browser = viewer_ica.plot_sources(self.raw_ica, block=False, show=True, theme=theme.BROWSER,
-                                               title=f"{rec.id} · 点击成分名切换排除，关闭窗口时保存")
+            from .wave_browser import open_browser
+            browser = open_browser("ICA 成分波形", viewer_ica.plot_sources, self.raw_ica, theme=theme.BROWSER,
+                                   title=f"{rec.id} · 点击成分名切换排除，关闭窗口时保存")
 
             def closed():
                 final = set(viewer_ica.exclude)

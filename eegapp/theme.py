@@ -8,20 +8,24 @@ from pathlib import Path
 from .compat import resource_path
 
 DARK = dict(
-    ink="#292b30", base="#1d1e21", raised="#27282b", field="#303135", hover="#383b40",
-    line="#43454a", line2="#62656b", alt="#2c2d31", text="#f4f4f6", text2="#dedfe3",
-    muted="#acafb7", clay="#2669bd", clay_hi="#3278d2", clay_soft="#304f74",
-    clay_text="#e3efff", green="#78cc93", yellow="#e9bd7c", red="#ff9b95",
+    ink="#232937", base="#1a202b", raised="#2a3040", field="#303747", hover="#384257",
+    line="#40495b", line2="#626f85", alt="#2d3444", text="#f1f4fb", text2="#d1d8e6",
+    muted="#aab6ca", clay="#5966cd", clay_hi="#4e5dbb", clay_soft="#394467",
+    clay_text="#e1e6ff", green="#78cc93", yellow="#e9bd7c", red="#ff9b95",
     danger_bg="#4d3032", blue="#78b6ef", div_lo="#47617c", div_hi="#795e4a",
+    button_top="#384152", button_base="#2c3443", bevel_light="#526074", bevel_dark="#1c222e",
+    primary_top="#626fd5", primary_base="#4d5abb", focus="#a2b0ff",
     icon_hover="rgba(255,255,255,0.08)",
 )
 
 LIGHT = dict(
-    ink="#f7f9ef", base="#eef1e4", raised="#fffef8", field="#fffffc", hover="#e7eddf",
-    line="#dce2d3", line2="#b4c0a9", alt="#f1f4e9", text="#252d24", text2="#45523e",
-    muted="#606d57", clay="#516740", clay_hi="#405733", clay_soft="#e2ecd3",
-    clay_text="#34482b", green="#376b41", yellow="#875808", red="#a83e34",
+    ink="#e5ebf3", base="#f4f6fa", raised="#ffffff", field="#fcfdff", hover="#e9edf7",
+    line="#d5dde9", line2="#b9c5d6", alt="#f1f4f9", text="#28344d", text2="#475570",
+    muted="#617087", clay="#5865d8", clay_hi="#4957c0", clay_soft="#e3e7fb",
+    clay_text="#3e4ca9", green="#227257", yellow="#895e10", red="#a33e4f",
     danger_bg="#ffe9e7", blue="#327eaf", div_lo="#c6dcec", div_hi="#efd7c0",
+    button_top="#ffffff", button_base="#e8edf5", bevel_light="#fafdff", bevel_dark="#b9c5d6",
+    primary_top="#646fda", primary_base="#4d59bf", focus="#4556bf",
     icon_hover="rgba(0,0,0,0.06)",
 )
 
@@ -65,6 +69,13 @@ MONO = '"Consolas", "Menlo", "SF Mono", "Microsoft YaHei UI", "PingFang SC"'
 
 def _qss():
     chevron = Path(resource_path("assets", f"chevron-{MODE}.png")).as_posix()
+    def gradient(top, bottom):
+        return f"qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {P[top]}, stop:1 {P[bottom]})"
+
+    raised = gradient("button_top", "button_base")
+    pressed = gradient("line", "button_base")
+    primary = gradient("primary_top", "primary_base")
+    primary_down = gradient("primary_base", "primary_top")
     return f"""
     * {{ font-family: {SANS}; font-size: 13px; color: {C['text']}; }}
     QMainWindow, QWidget#Main {{ background: {C['bg']}; }}
@@ -72,14 +83,17 @@ def _qss():
     QWidget#Side {{ background: {C['panel']}; border-left: 1px solid {C['line']}; }}
     QToolTip {{ background: {P['field']}; color: {C['text']}; border: 1px solid {C['line']}; padding: 5px 9px; border-radius: 6px; }}
     
-    QPushButton {{ background: {C['card']}; border: 1px solid {P['line2']}; border-radius: 5px; padding: 6px 13px; min-height: 18px; }}
-    QPushButton:hover {{ background: {P['hover']}; }}
-    QPushButton:pressed {{ background: {P['line']}; }}
-    QPushButton:disabled {{ color: {C['muted']}; border-color: {C['line']}; }}
-    QPushButton[kind="primary"] {{ background: {C['accent']}; border-color: {C['accent']}; color: {C['on_accent']}; font-weight: 600; }}
+    QPushButton {{ background: {raised}; border: 1px solid {C['line']}; border-top-color: {P['bevel_light']}; border-bottom-color: {P['bevel_dark']}; border-radius: 8px; padding: 6px 13px; min-height: 18px; }}
+    QPushButton:hover {{ border-color: {P['line2']}; background: {raised}; }}
+    QPushButton:checked, QPushButton:pressed {{ background: {pressed}; border-top-color: {P['bevel_dark']}; border-bottom-color: {P['bevel_light']}; }}
+    QPushButton:disabled {{ background: {P['alt']}; color: {C['muted']}; border-color: {C['line']}; }}
+    QPushButton[kind="primary"] {{ background: {primary}; border-color: {P['primary_base']}; border-top-color: {P['primary_top']}; color: {C['on_accent']}; font-weight: 600; }}
     QPushButton[kind="primary"]:hover {{ background: {P['clay_hi']}; border-color: {P['clay_hi']}; }}
-    QPushButton[kind="accent"] {{ background: {P['field']}; border-color: {P['line2']}; }}
+    QPushButton[kind="primary"]:pressed, QPushButton[kind="primary"]:checked {{ background: {primary_down}; border-color: {P['clay_hi']}; }}
+    QPushButton[kind="primary"]:disabled {{ background: {P['alt']}; color: {C['muted']}; border-color: {C['line']}; }}
+    QPushButton[kind="accent"] {{ background: {raised}; }}
     QPushButton[kind="accent"]:hover {{ background: {P['hover']}; }}
+    QPushButton[kind="accent"]:pressed {{ background: {pressed}; }}
     QPushButton[kind="ghost"] {{ background: transparent; border-color: transparent; color: {C['text2']}; }}
     QPushButton[kind="ghost"]:hover {{ color: {C['text']}; background: {P['hover']}; }}
     QPushButton[kind="danger"] {{ border-color: transparent; color: {C['danger']}; }}
@@ -159,6 +173,13 @@ def _qss():
         border-radius: 8px; padding: 6px 9px; text-align: left; }}
     QWidget#Rail QPushButton:hover {{ background: {P['hover']}; }}
     QWidget#Rail QPushButton:checked {{ background: {C['soft']}; color: {C['on_soft']}; font-weight: 600; }}
+    QWidget#Rail QPushButton#NavSection {{ background: {raised}; border: 1px solid {C['line']}; border-top-color: {P['bevel_light']};
+        border-bottom-color: {P['bevel_dark']}; font-weight: 600; margin-top: 2px; }}
+    QWidget#Rail QPushButton#NavSection:hover {{ border-color: {P['line2']}; }}
+    QWidget#Rail QPushButton#NavSection:checked, QWidget#Rail QPushButton#NavSection:pressed {{
+        background: {pressed}; color: {C['text']}; border-top-color: {P['bevel_dark']}; border-bottom-color: {P['bevel_light']}; }}
+    QWidget#Rail QPushButton#NavPage:checked {{ background: {C['soft']}; color: {C['on_soft']}; border-left: 3px solid {C['accent']}; padding-left: 7px; }}
+    QWidget#Rail QPushButton:focus, QWidget#Rail QPushButton#NavSection:focus, QWidget#Rail QPushButton#NavPage:focus {{ border: 1px solid {P['focus']}; }}
     QWidget#Rail QLabel#Brand {{ color: {C['text']}; }}
     QWidget#Side, QFrame#Card, QFrame#Metric, QFrame#EmptySheet, QFrame#SettingsSheet {{
         background: {C['card']}; border: 1px solid {C['line']}; border-radius: 12px; }}
@@ -175,11 +196,11 @@ def _qss():
     QFrame#FlowHeader {{ background: {P['alt']}; border-bottom: 1px solid {C['line']}; }}
     QFrame#FlowHeader QLabel {{ color: {C['text2']}; }}
     QToolBar {{ background: {C['rail']}; border: none; border-bottom: 1px solid {C['line']}; spacing: 5px; padding: 5px 12px; }}
-    QToolBar QToolButton {{ color: {C['text2']}; background: {C['card']}; border: 1px solid {C['line']}; padding: 4px 9px; border-radius: 5px; }}
+    QToolBar QToolButton {{ color: {C['text2']}; background: {raised}; border: 1px solid {C['line']}; border-bottom-color: {P['bevel_dark']}; padding: 4px 9px; border-radius: 8px; }}
     QToolBar QToolButton:hover, QToolBar QToolButton:checked {{ color: {C['on_soft']}; background: {C['soft']}; }}
     QHeaderView::section {{ background: {P['alt']}; color: {C['text2']}; }}
     QTableView::item:selected, QListWidget::item:selected, QListWidget#SubList::item:selected {{ background: {C['soft']}; color: {C['on_soft']}; }}
-    QPushButton:focus, QToolButton:focus {{ border: 1px solid {C['accent']}; }}
+    QPushButton:focus, QPushButton[kind="primary"]:focus, QToolButton:focus, QToolBar QToolButton:focus {{ border: 1px solid {P['focus']}; }}
     QDockWidget::title {{ background: {C['card']}; color: {C['text']}; padding: 9px 12px; }}
     QSplitter::handle:horizontal {{ width: 2px; }}
     """

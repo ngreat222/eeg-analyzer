@@ -27,14 +27,14 @@ def restyle_figure(fig, colors):
 
 
 def apply_window_theme(window, mode):
-    from .main_window import _check_qss
+    from .popup_appearance import check_qss, popup_appearance
     original = dict(theme.P)
     theme.use(mode)
     theme.apply_mpl()
     colors = {v.lower(): theme.P[k] for k, v in original.items() if v.startswith("#")}
     window.setUpdatesEnabled(False)
     try:
-        window.setStyleSheet(theme.QSS + _check_qss())
+        window.setStyleSheet(theme.QSS + check_qss())
         for widget in window.findChildren(QWidget):
             if widget is window.assistant:
                 continue
@@ -60,6 +60,7 @@ def apply_window_theme(window, mode):
                     item.setForeground(QColor(colors[brush.color().name()]))
         if window.assistant is not None:
             window.assistant.apply_theme()
+        popup_appearance().refresh()
         light = theme.MODE == "light"
         window.theme_button.setText("切换到深色" if light else "切换到亮色")
         window.theme_button.setIcon(icon("mdi6.weather-night" if light else "mdi6.white-balance-sunny"))

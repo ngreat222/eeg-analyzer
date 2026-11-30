@@ -1,7 +1,6 @@
 """第 3 章：多被试 ERP 与时频分析（手册第 3 章代码 4–17）。"""
 from dataclasses import dataclass, field
 
-import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 
@@ -206,4 +205,5 @@ def plot_tfr_map(tfr_mean, freqs, times, mask=None, clim=None, title="", cbar="d
 
 
 def close_pyplot():
+    import matplotlib.pyplot as plt
     plt.close("all")

@@ -7,8 +7,6 @@ from dataclasses import dataclass
 
 import numpy as np
 from matplotlib.figure import Figure
-from scipy.ndimage import uniform_filter1d
-from scipy.stats import ttest_ind
 
 from ..theme import C
 from .group import COLORS, _spines
@@ -96,6 +94,7 @@ def window_times(dd, n_windows, time_win, time_step):
 
 
 def smooth(x, size=5):
+    from scipy.ndimage import uniform_filter1d
     return uniform_filter1d(x, size=size, axis=-1, mode="nearest")
 
 
@@ -293,6 +292,8 @@ def plot_rdm(rdm, names, title="", percentile=True):
 
 # ---------------------------------------------------------------- IEM
 def iem(dd, time_win, nfolds, is_circular, num_perm, progress=None):
+    from ..compat import prepare_iem
+    prepare_iem()
     from inverted_encoding import IEM, circ_diff, permutation
     n_sub, _, _, n_t = dd.data.shape
     n_w = n_t // time_win
@@ -320,6 +321,7 @@ def iem(dd, time_win, nfolds, is_circular, num_perm, progress=None):
 
 def iem_stats(mae, null, p=0.05):
     """与手册 plot_iem_results 相同：每个时间窗把被试 MAE 和置换分布做单侧独立样本 t 检验。"""
+    from scipy.stats import ttest_ind
     ps = np.array([ttest_ind(mae[:, t], null, alternative="less")[1] for t in range(mae.shape[1])])
     return (ps < p).astype(float), ps
 

@@ -55,12 +55,15 @@ class GuidedWorkspaceTests(unittest.TestCase):
         window = self.window
         window.set_project(study, quiet=True)
         self.app.processEvents()
-        def area_positions():
-            return {key: control.mapTo(window, QPoint()).y() for key, control in window.area_buttons.items()}
+        def top(widget):
+            return widget.mapTo(window, QPoint()).y()
 
-        positions = area_positions()
         self.click(window.area_buttons["analysis"])
-        self.assertEqual(area_positions(), positions)
+        self.assertIs(window.stack.currentWidget(), window.pages["项目"])
+        self.assertTrue(window.nav_btns["项目"].isVisibleTo(window))
+        self.assertLess(top(window.area_buttons["analysis"]), top(window.nav_btns["ERP"]))
+        self.assertLess(top(window.nav_btns["报告"]), top(window.area_buttons["ai"]))
+        self.click(window.nav_btns["ERP"])
         self.assertIs(window.stack.currentWidget(), window.pages["ERP"])
         self.assertNotIn("研究问题", window.nav_btns)
         for key in ("ERP", "时频", "RSA", "报告"):
@@ -92,13 +95,16 @@ class GuidedWorkspaceTests(unittest.TestCase):
                 self.assertEqual(window.reports[-1][1].kind, method)
                 self.assertTrue(page.export_result.isVisibleTo(window))
         self.click(window.area_buttons["ai"])
-        self.assertEqual(area_positions(), positions)
+        self.assertIs(window.stack.currentWidget(), window.pages["RSA"])
+        self.click(window.nav_btns["CNN"])
         self.assertIs(window.stack.currentWidget(), window.pages["CNN"])
         self.assertTrue(window.nav_btns["CNN"].isVisibleTo(window))
-        self.assertFalse(window.nav_btns[algorithms[0]].isVisibleTo(window))
+        self.assertTrue(window.nav_btns[algorithms[0]].isVisibleTo(window))
         self.assertIsNone(window.assistant)
         self.assertIsInstance(window.assistant_button.parentWidget(), QToolBar)
-        self.click(window.area_buttons["analysis"])
+        self.click(window.area_buttons["ai"])
+        self.assertFalse(window.nav_btns["CNN"].isVisibleTo(window))
+        self.assertIs(window.stack.currentWidget(), window.pages["CNN"])
         page = window.pages["解码"]
         for key in algorithms:
             with self.subTest(algorithm=key):
@@ -124,10 +130,14 @@ class GuidedWorkspaceTests(unittest.TestCase):
         self.assertFalse(window.assistant.isVisible())
         self.assertEqual(page.method.currentText(), algorithms[-1])
         self.click(window.area_buttons["prepare"])
-        self.assertEqual(area_positions(), positions)
+        self.assertFalse(window.nav_btns["项目"].isVisibleTo(window))
         self.click(window.area_buttons["analysis"])
+        self.assertFalse(window.nav_btns["ERP"].isVisibleTo(window))
         self.assertIs(window.stack.currentWidget(), page)
         self.assertEqual(page.method.currentText(), algorithms[-1])
+        window.goto("事件")
+        self.assertTrue(window.nav_btns["事件"].isVisibleTo(window))
+        self.assertTrue(window.nav_btns["事件"].isChecked())
 
     def test_project_multiselect_preprocesses_only_selected_raw_records(self):
         from PySide6.QtTest import QTest
@@ -194,6 +204,7 @@ class GuidedWorkspaceTests(unittest.TestCase):
         window = self.window
         erp = window.pages["ERP"]
         self.click(window.area_buttons["analysis"])
+        self.click(window.nav_btns["ERP"])
         self.assertIs(window.stack.currentWidget(), erp)
         self.assertFalse(erp.run_btn.isEnabled())
         self.click(erp.prompt_button)
@@ -215,7 +226,7 @@ class GuidedWorkspaceTests(unittest.TestCase):
         window.set_project(project, quiet=True)
         window.goto("预处理", target.id)
         pre = window.pages["预处理"]
-        self.click(window.area_buttons["analysis"])
+        self.click(window.nav_btns["ERP"])
         self.assertEqual(erp.scope.currentIndex(), -1)
         self.assertFalse(erp.run_btn.isEnabled())
         self.click(window.nav_btns["时频"])

@@ -57,7 +57,7 @@ def batch_preprocessing_and_cnn(app, folder, *, train=True):
         assistant.click()
         assert not window.assistant.isVisible()
 
-        window.area_buttons["prepare"].click()
+        assert window.nav_btns["批量预处理"].isVisibleTo(window)
         window.nav_btns["批量预处理"].click()
         batch = window.stack.currentWidget()
         batch.check_all(True)
@@ -80,6 +80,7 @@ def batch_preprocessing_and_cnn(app, folder, *, train=True):
         cohort = pj.make_demo_project(str(Path(folder) / "CNN自检"), n_subs=3, n_per_cond=12, sfreq=100)
         window.set_project(cohort, quiet=True)
         window.area_buttons["ai"].click()
+        window.nav_btns["CNN"].click()
         cnn = window.pages["CNN"]
         assert window.stack.currentWidget() is cnn
         assert [cnn.architecture.itemText(i) for i in range(cnn.architecture.count())] == ["EEGNet", "ShallowFBCSPNet", "Deep4Net"]
@@ -199,18 +200,21 @@ def single_steps(app, folder):
         assert pre.content.currentIndex() == 0 and pre.work_tabs.currentIndex() == 0
         assert pre.single_card.isAncestorOf(pre.rs) and pre.rs.isVisibleTo(pre)
         window.area_buttons["analysis"].click()
+        assert window.stack.currentWidget() is pre
+        window.nav_btns["ERP"].click()
         erp = window.pages["ERP"]
         assert window.stack.currentWidget() is erp and erp.selected_record_id() == record.id
         window.area_buttons["ai"].click()
+        window.nav_btns["CNN"].click()
         assert window.stack.currentWidget() is window.pages["CNN"] and window.assistant is None
         window.assistant_button.click()
         assert window.work_area.isVisible() and window.assistant.isVisible()
         window.work_action.setChecked(False)
         assert not window.work_area.isVisible() and window.assistant.isVisible()
-        window.area_buttons["prepare"].click()
+        window.nav_btns["预处理"].click()
         assert window.stack.currentWidget() is pre and pre.recs.currentData() == record.id
         assert pre.rs.isVisibleTo(pre) and pre.step_picker.currentText() == "重采样"
-        window.area_buttons["analysis"].click()
+        window.nav_btns["ERP"].click()
         assert window.stack.currentWidget() is erp
         assert erp.selected_record_id() == record.id
         assert erp.select_record_scope(other.id) and all("图像" not in c for c in erp.conds.names())

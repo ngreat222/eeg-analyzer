@@ -1,4 +1,4 @@
-"""脑电分析软件入口。直接运行：D:\\miniconda\\python.exe main.py"""
+"""脑电分析软件的桌面与自检入口。"""
 import multiprocessing
 import sys
 
@@ -7,49 +7,48 @@ def main():
     multiprocessing.freeze_support()
     if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
         from eegapp import selftest
-        sys.exit(selftest.run(sys.argv[2]))
+        return selftest.run(sys.argv[2])
     from eegapp import compat
-    compat.setup()
+    compat.prepare_environment()
 
-    from PySide6.QtCore import Qt
+    from PySide6.QtCore import QLibraryInfo, Qt, QTranslator
     from PySide6.QtGui import QIcon
-    from PySide6.QtWidgets import QApplication, QSplashScreen
-    from PySide6.QtGui import QColor, QFont, QPixmap
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from eegapp.ui.startup import DesktopInstance, LaunchSplash
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("脑电分析软件")
-    icon = compat.resource_path("assets", "icon.icns" if sys.platform == "darwin" else "icon.ico")
-    import os
-    if os.path.exists(icon):
-        app.setWindowIcon(QIcon(icon))
+    try:
+        instance = DesktopInstance()
+        if not instance.start():
+            return 0
+    except OSError as error:
+        QMessageBox.warning(None, "打开 BIAP", str(error))
+        return 1
 
-    # 对话框里的“确定 / 取消”等按钮用中文
-    from PySide6.QtCore import QLibraryInfo, QTranslator
-    tr = QTranslator(app)
-    if tr.load("qtbase_zh_CN", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
-        app.installTranslator(tr)
+    try:
+        icon = QIcon(compat.resource_path("assets", "icon.png"))
+        app.setWindowIcon(icon)
+        splash = LaunchSplash(icon)
+        instance.window = splash
+        splash.show()
+        splash.stage("正在准备欢迎页", 1)
+        translator = QTranslator(app)
+        if translator.load("qtbase_zh_CN", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
+            app.installTranslator(translator)
 
-    pm = QPixmap(440, 170)
-    from eegapp.theme import C
-    pm.fill(QColor(C["rail"]))
-    splash = QSplashScreen(pm)
-    f = QFont()
-    f.setFamilies(["Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB"])
-    f.setPointSize(12)
-    splash.setFont(f)
-    splash.showMessage("BIAP  ·  脑电分析工作台\n正在加载分析引擎…", Qt.AlignCenter, QColor(C["text"]))
-    splash.show()
-    app.processEvents()
-
-    from eegapp.ui.common import install_log_capture
-    from eegapp.ui.main_window import MainWindow
-    install_log_capture()
-    w = MainWindow()
-    w.show()
-    splash.finish(w)
-    sys.exit(app.exec())
+        from eegapp.ui.welcome_window import WelcomeWindow
+        splash.stage("正在打开欢迎页", 3)
+        window = WelcomeWindow()
+        window.visible_window_changed.connect(lambda visible: setattr(instance, "window", visible))
+        instance.window = window
+        window.show()
+        splash.finish(window)
+        return app.exec()
+    finally:
+        instance.close()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

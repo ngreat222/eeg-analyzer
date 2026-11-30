@@ -132,6 +132,7 @@ class PreparationTaskTests(unittest.TestCase):
                 page.bads.setFocus()
                 QTest.keyClicks(page.bads, "Cz")
                 self.click(window.area_buttons["analysis"])
+                self.click(window.nav_btns["ERP"])
                 self.assertIs(window.stack.currentWidget(), window.pages["ERP"])
                 restored = pj.Project.load(project.folder)
                 self.assertEqual(restored.get_rec(record.id)[1].bads, ["Fz"])

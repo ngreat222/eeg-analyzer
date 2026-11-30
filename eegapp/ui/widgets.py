@@ -7,7 +7,8 @@ from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QLayout, QCheckBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
-                               QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
+                               QScrollArea, QSizePolicy, QStyle, QStyleOptionToolButton, QStylePainter,
+                               QToolButton, QVBoxLayout, QWidget)
 
 from ..theme import C
 
@@ -36,6 +37,43 @@ def btn(text, slot=None, kind=None, icon_name=None, tip=None):
         b.setToolTip(tip)
     b.setCursor(Qt.PointingHandCursor)
     return b
+
+
+class ToolbarMenuButton(QToolButton):
+    """Keep the caption and disclosure arrow in distinct, DPI-aware layout cells."""
+
+    def __init__(self, title):
+        super().__init__()
+        self.setText(title)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setPopupMode(QToolButton.InstantPopup)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10, 4, 10, 4)
+        row.setSpacing(6)
+        self.caption = QLabel(title)
+        self.chevron = QLabel("▾")
+        for child in (self.caption, self.chevron):
+            child.setAttribute(Qt.WA_TransparentForMouseEvents)
+            child.setAlignment(Qt.AlignCenter)
+            row.addWidget(child)
+
+    def sizeHint(self):
+        return self.layout().sizeHint().expandedTo(super().sizeHint())
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Down, Qt.Key_Return, Qt.Key_Enter) and self.menu():
+            self.showMenu()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event):
+        option = QStyleOptionToolButton()
+        self.initStyleOption(option)
+        option.text = ""
+        option.features &= ~QStyleOptionToolButton.HasMenu
+        painter = QStylePainter(self)
+        painter.drawComplexControl(QStyle.CC_ToolButton, option)
 
 
 class WrappedLabel(QLabel):

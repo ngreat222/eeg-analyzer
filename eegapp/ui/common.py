@@ -97,6 +97,7 @@ class TaskRunner(QObject):
     """一次只跑一个后台任务；忙的时候通知主窗口锁定按钮。"""
     busy_changed = Signal(bool, str)
     task_started = Signal(object)
+    failure_reported = Signal(object, str, str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -104,6 +105,7 @@ class TaskRunner(QObject):
         self.pool.setMaxThreadCount(1)
         self.busy = False
         self._tasks = set()
+        self.issue_context = lambda: None
 
     def run(self, title, fn, on_done=None, on_error=None):
         if self.busy:
@@ -113,6 +115,8 @@ class TaskRunner(QObject):
         self.busy_changed.emit(True, title)
         log(f"▶ {title}")
         task = _Task(fn)
+        task.issue_context = self.issue_context()
+        task.reported_issues = set()
         self._tasks.add(task)
 
         def done(res):
@@ -123,6 +127,7 @@ class TaskRunner(QObject):
                 except Exception as e:  # noqa: BLE001
                     task.signals.settled.emit(None, str(e))
                     if not task.observed:
+                        self.failure_reported.emit(task.issue_context, title, str(e), traceback.format_exc())
                         show_error(f"{title}：显示结果时出错", str(e), traceback.format_exc())
                     return
             log(f"✓ {title} 完成")
@@ -136,6 +141,7 @@ class TaskRunner(QObject):
                 on_error(msg)
             task.signals.settled.emit(None, msg)
             if not task.observed:
+                self.failure_reported.emit(task.issue_context, title, msg, tb)
                 show_error(f"{title} 出错", msg, tb)
 
         task.signals.done.connect(done)
@@ -143,6 +149,16 @@ class TaskRunner(QObject):
         self.task_started.emit(task)
         self.pool.start(task)
         return task
+
+    def report_partial_error(self, title, detail):
+        from ..core.error_explanation import classify
+        task = next(iter(self._tasks), None)
+        if task is None:
+            return
+        issue = classify(title, detail)
+        if issue not in task.reported_issues:
+            task.reported_issues.add(issue)
+            self.failure_reported.emit(task.issue_context, title, detail, "")
 
     def _finish(self, task):
         self._tasks.discard(task)

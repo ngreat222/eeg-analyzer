@@ -208,7 +208,7 @@ def label_values(project, label_name, scope=None):
     done = project.done_subjects()
     if not done:
         return []
-    ep = project.epochs(scope if scope and scope != GROUP else done[0].name)
+    ep = project.epoch_header(scope if scope and scope != GROUP else done[0].name)
     if label_name == "条件":
         return list(ep.event_id)
     vals = list(dict.fromkeys(ep.metadata[label_name].astype(str)))

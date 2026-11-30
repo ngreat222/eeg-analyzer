@@ -4,7 +4,7 @@ import os
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QHeaderView, QInputDialog, QListWidget, QMenu, QFrame, QHBoxLayout, QMessageBox, QStackedWidget,
+                               QHeaderView, QListWidget, QMenu, QFrame, QHBoxLayout, QMessageBox, QStackedWidget,
                                QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ..compat import resource_path
@@ -297,11 +297,8 @@ class ProjectPage(BasePage):
     def add_sample(self):
         if not self._ensure():
             return
-        r = pj.add_raw_files(self.project, [resource_path("sample_data", "eeglab_data.set")])[0]
-        s = self.project.get_rec(r.id)[0]
-        s.locs = resource_path("sample_data", "eeglab_chan32.locs")
-        s.rename_from_locs = True
-        s.note = r.note = "EEGLAB 连续脑电示例"
+        r = pj.add_sample_record(self.project, resource_path("sample_data", "eeglab_data.set"),
+                                 resource_path("sample_data", "eeglab_chan32.locs"))
         self._imported([r], "已添加示例记录。这份数据的工频为 60 Hz。")
 
     def add_folder(self):
@@ -600,8 +597,3 @@ class FolderImportDialog(QDialog):
                             condition=self.table.item(i, 2).text().strip(),
                             use=self.table.item(i, 0).checkState() == Qt.Checked))
         return out
-
-
-def ask_project_name(parent, default):
-    name, ok = QInputDialog.getText(parent, "新建项目", "项目名称：", text=default)
-    return name.strip() if ok and name.strip() else None

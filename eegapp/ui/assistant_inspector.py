@@ -3,7 +3,7 @@ import base64
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPointF, Qt, QTimer
+from PySide6.QtCore import QObject, QPointF, QRunnable, Qt, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
                                QTabWidget, QVBoxLayout, QWidget)
@@ -50,7 +50,7 @@ class WaveSnippet(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         p.fillRect(self.rect(), QColor(theme.C["field"]))
         left = min(self.width()//3, max(self.fontMetrics().horizontalAdvance(n) for n in self.names)+8)
-        right = max(left+1, self.width()-12)
+        right = max(left+1, self.width()-18)
         bottom = self.height() - 23
         band = (bottom - 7) / len(self.names)
         font = p.font()
@@ -61,7 +61,8 @@ class WaveSnippet(QWidget):
             p.setPen(QColor(theme.C["line"]))
             p.drawLine(QPointF(x, 4), QPointF(x, bottom))
             p.setPen(QColor(theme.C["muted"]))
-            p.drawText(QPointF(x-7, bottom+15), f"{self.duration*k/4:g}s")
+            tick = f"{self.duration*k/4:g}s"
+            p.drawText(QPointF(x-p.fontMetrics().horizontalAdvance(tick)/2, bottom+15), tick)
         for i, (name, samples) in enumerate(zip(self.names, self.values)):
             mid = 7 + (i+.5)*band
             p.setPen(QColor(theme.C["text2"]))
@@ -78,6 +79,48 @@ class WaveSnippet(QWidget):
             p.setPen(QPen(QColor(theme.C["accent"]), 1.15))
             p.drawPolyline(QPolygonF([QPointF(x, y) for x, y in zip(xval, yval)]))
         p.end()
+
+
+class _PreviewSignal(QObject):
+    ready = Signal(object)
+
+
+class _ReadSnippet(QRunnable):
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+        self.signal = _PreviewSignal()
+
+    def run(self):
+        try:
+            with reading.read_header(self.path) as raw:
+                data = WaveSnippet.read(raw)
+        except Exception:
+            # The clickable reference still provides its normal error details.
+            data = None
+        self.signal.ready.emit(data)
+
+
+class ReferenceWave(QWidget):
+    """Small preview bound to a single sent reference, never to the next active record."""
+    def __init__(self, path):
+        super().__init__()
+        self.box = QVBoxLayout(self)
+        self.box.setContentsMargins(0, 0, 0, 0)
+        self.hide()
+        self.task = _ReadSnippet(path)
+        self.task.signal.ready.connect(self.show_sample)
+        QThreadPool.globalInstance().start(self.task)
+
+    @Slot(object)
+    def show_sample(self, data):
+        if data is None:
+            return
+        names, seconds, values, amplitude = data
+        snippet = WaveSnippet((names[:2], seconds, values[:2], amplitude))
+        snippet.setFixedHeight(69)
+        self.box.addWidget(snippet)
+        self.show()
 
 
 class Inspector(QFrame):

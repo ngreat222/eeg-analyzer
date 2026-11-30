@@ -395,6 +395,8 @@ class BatchAnalysisPage(BasePage):
     def show_progress(self, index, status, detail):
         if not self.active:
             return
+        if status == "失败":
+            self.ctx.runner.report_partial_error("批量分析", detail)
         self.output_table.item(index, 2).setText(status)
         cell = self.output_table.item(index, 3)
         cell.setText("打开报告" if status == "完成" else detail)

@@ -20,7 +20,7 @@ class WorkspaceCanvas(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(theme.C["bg"]))
-        if self.photo.isNull():
+        if not self.overview or self.photo.isNull():
             return
         size = self.photo.size().scaled(self.size(), Qt.KeepAspectRatioByExpanding)
         left = (self.width() - size.width()) / 2

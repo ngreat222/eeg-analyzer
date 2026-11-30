@@ -44,6 +44,12 @@ jobs:
           python -m pip install --upgrade pip wheel
           pip install -r requirements.txt
 
+      - name: 验证欢迎页、项目切换与示例处理
+        timeout-minutes: 5
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: python -m unittest discover -s tests -p 'test_welcome_flow.py' -v
+
       - name: 打包 .app 和 .dmg
         run: python build_exe.py --dmg
 

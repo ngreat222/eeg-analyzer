@@ -1,10 +1,14 @@
 # 脑电分析软件 (eeg-analyzer)
 
+<img src="assets/icon.png" alt="BIAP 蓝紫渐变脑波标志" width="96" height="96">
+
 BIAP 是面向社科实验的脑电分析桌面软件。「数据预处理区」可处理单条记录，也可勾选多条连续记录做批量预处理。「数据分析区」提供 ERP、时频、RSA、逐时间点分类、跨时间泛化和反向编码（IEM）。「人工智能算法区」可用已分段的脑电在本机训练卷积神经网络（CNN），预测实验条件或类别标签。右上角的「AI 助手」用于和所选模型对话。
 
 神经网络可选 Braindecode 的 EEGNet、ShallowFBCSPNet 和 Deep4Net。训练从当前选择的数据开始，报告记录所用架构与测试结果。[Braindecode 模型库](https://braindecode.org/stable/api.html)
 
-2.5.12 的 Windows x64 安装包内置三个网络的 CPU 训练环境，安装后即可离线使用。两种 macOS 安装包均需另配兼容的 Python 和 Braindecode 环境，通过 `BIAP_BRAIN_PYTHON` 指定解释器路径。本版的 CNN 训练验收在 Windows 上完成。
+2.5.14 打开后先显示欢迎页，可继续上次项目、新建项目或打开已有项目。首次体验可以点「打开示例」，切换 Fz、Cz、Pz 查看随附记录的真实波形，再点「用此记录开始分析」进入独立的示例项目。
+
+Windows x64 安装包内置三个网络的 CPU 训练环境，安装后即可离线使用。两种 macOS 安装包均需另配兼容的 Python 和 Braindecode 环境，通过 `BIAP_BRAIN_PYTHON` 指定解释器路径。本版的 CNN 训练验收在 Windows 上完成。
 
 - **项目**：导入整个数据文件夹（按 被试/条件/文件 自动整理），或单个文件；一个被试可以有多条记录。支持原始数据（EDF/BDF/BrainVision/EEGLAB/CNT/GDF/FIF…）、MNE 分段数据和手册格式的 .mat 数组
 - **预处理**：只处理连续数据，不需要事件。自动识别非脑电通道、自动检测坏导、滤波、重参考、ICA（没有眼电通道时用前额电极识别眼电成分）

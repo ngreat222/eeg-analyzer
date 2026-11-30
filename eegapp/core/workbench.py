@@ -578,6 +578,19 @@ def requested_analysis(question):
     return next(iter(names)) if len(names) == 1 else ""
 
 
+def export_after_parameter_review(goal, reviewed_fields):
+    """Recognize an explicit instruction to finish after the parameter decision."""
+    if not re.search(r"(?:决定|选择|选定|确认)(?:参数)?(?:以后|之后|后)[^。；！？\n]{0,24}继续", goal):
+        return False
+    if not re.search(r"继续[，,\s]*(?:直到|直至|到)[^，。；！？\n]{0,10}(?:导出|生成(?:报告|文件))", goal):
+        return False
+    if re.search(r"如果|只有|是否|暂停|停止|不要|先别|暂不|先不|再决定|看(?:完|过|看|一下)?(?:分析)?结果|(?:检查|核对|复核|确认)(?:分析)?结果|导出前", goal):
+        return False
+    requested = {(step, field) for step, values in explicit_numeric_parameters(goal).items()
+                 for field in values}
+    return bool(requested) and requested.issubset(reviewed_fields)
+
+
 def requested_workflow_resume(question):
     previous = r"(?:刚才|当前|上次|这条|该|的|记录|分析|结果|一份|最终|本次)*"
     report = r"(?:导出|生成|输出)"
@@ -934,10 +947,11 @@ def discuss(state, refs, history, question, key, provider="DeepSeek", model=None
         # On small local models the final acknowledgment sometimes invents a failure.
         # After the requested analysis succeeds, honor an unconditional instruction
         # to export with current settings via the normal pausable GUI dispatcher.
-        finish_export = (structured and running and export_as_requested and not needs_fix
+        finish_export = (structured and running and not needs_fix
                          and (latest_result is last_success or latest_result is checkpoint)
                          and last_success.get("下一步") == "报告"
-                         and "结果" in last_success and "error" not in last_success)
+                         and "结果" in last_success and "error" not in last_success
+                         and (export_as_requested or export_after_parameter_review(workflow_goal, decided_fields)))
         if local_open:
             body = local_page_request(body["model"], question, {local_open:pages[local_open]})
         elif structured:

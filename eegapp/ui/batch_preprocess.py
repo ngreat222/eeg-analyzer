@@ -202,6 +202,8 @@ class BatchPreprocessPage(BasePage):
 
     def progress_changed(self, index, status, detail):
         if self.active:
+            if status == "失败":
+                self.ctx.runner.report_partial_error("批量预处理", detail)
             self.result_table.item(index, 2).setText(status)
             self.result_table.item(index, 3).setText(detail)
             self.result_table.item(index, 3).setToolTip(detail)

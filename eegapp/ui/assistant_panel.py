@@ -2,6 +2,7 @@
 import csv
 import json
 import os
+import sqlite3
 import sys
 from queue import Empty, Queue
 from copy import deepcopy
@@ -15,10 +16,14 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDial
     QMainWindow, QStackedWidget, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTabWidget, QTableView,
     QSizePolicy, QTextBrowser, QVBoxLayout, QWidget)
 
-from eegapp import theme
+from eegapp import compat, theme
 from eegapp.core import workbench as engine, attachments, credentials
-from .chat_transcript import ChatTranscript
-from .assistant_inspector import Inspector
+from .chat_transcript import ChatTranscript, ElidedButton
+from . import chat_appearance
+from .widgets import icon
+from .conversation_library import ConversationLibrary
+from ..core.conversation_store import ConversationStore, new_id, safe_text
+from .assistant_inspector import Inspector, ReferenceWave
 from . import project_bridge as bridge
 
 MIME = "application/x-biap-reference"
@@ -31,6 +36,7 @@ def button(text, fn, primary=False):
     b.clicked.connect(fn)
     if primary:
         b.setObjectName("primary")
+        b.setProperty("kind", "primary")
     return b
 
 
@@ -224,6 +230,9 @@ class Worker(QThread):
 class Studio(QMainWindow):
     def __init__(self, path=STATE, host=None):
         super().__init__()
+        if host is None:
+            from .popup_appearance import popup_appearance
+            popup_appearance().refresh()
         self.path = path
         self.host = host
         self.bound = host.project if host else None
@@ -240,15 +249,24 @@ class Studio(QMainWindow):
         self.review_links = []
         self.trace = []
         self.sessions = {}
-        self.session_id = 0
+        self.session_id = new_id()
+        self.entries = []
+        self.catalog = {}
+        self.store = None
+        self.loading_chat = True
+        self.chat_dirty = False
+        self.save_timer = QTimer(self, singleShot=True, interval=350)
+        self.save_timer.timeout.connect(self.flush_conversation)
         self.prefs = QSettings("EEGAnalyzer","Assistant")
         self.provider = self.prefs.value("provider", "DeepSeek")
         if self.provider not in engine.PROVIDERS:
             self.provider = "DeepSeek"
         self.keys = {}
+        from .error_assistant import ErrorAssistant
+        self.error_guide = ErrorAssistant(self)
 
         self.setWindowTitle("AI 助手")
-        self.setWindowIcon(QIcon(str(engine.ROOT/"assets/icon.ico")))
+        self.setWindowIcon(QIcon(compat.resource_path("assets", "icon.png")))
         self.resize(1080, 750)
         left, lay = panel()
         left.setObjectName("left")
@@ -276,7 +294,17 @@ class Studio(QMainWindow):
         self.threads.setMinimumContentsLength(4)
         self.threads.setToolTip("切换本项目的对话")
         self.threads.addItem("新对话", self.session_id)
-        head.addWidget(self.threads, 1)
+        self.threads.setParent(center)
+        self.threads.hide()
+        self.thread_heading = self.heading("AI 助手")
+        self.thread_heading.setTextFormat(Qt.PlainText)
+        self.thread_heading.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.thread_heading.installEventFilter(self)
+        head.addWidget(self.thread_heading, 1)
+        self.history_button = button("历史", self.show_thread_history)
+        self.history_button.setAccessibleName("历史对话")
+        self.history_button.setToolTip("查看、重命名或删除本项目的对话")
+        head.addWidget(self.history_button)
         add_chat = button("＋", self.new_conversation)
         add_chat.setAccessibleName("新对话")
         add_chat.setToolTip("新对话")
@@ -309,7 +337,11 @@ class Studio(QMainWindow):
 
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.setChildrenCollapsible(False)
-        lay.addWidget(self.splitter, 1)
+        self.chat_views = QStackedWidget()
+        self.chat_views.addWidget(self.splitter)
+        self.thread_library = ConversationLibrary(self)
+        self.chat_views.addWidget(self.thread_library)
+        lay.addWidget(self.chat_views, 1)
         self.conversation = QWidget()
         self.conversation.setMinimumWidth(0)
         conversation = self.conversation
@@ -326,15 +358,13 @@ class Studio(QMainWindow):
             host.project_sources = ProjectSources(host)
             self.library.addTab(host.project_sources, "项目素材")
         self.library.addTab(left, "流程与工作表")
-        self.welcome = QLabel("BIAP 助手\n\n把当前记录、分析步骤或文件拖到下方开始对话。")
-        self.welcome.setWordWrap(True)
-        self.welcome.setAlignment(Qt.AlignCenter)
-        self.welcome.setObjectName("welcome")
+        self.welcome = chat_appearance.quick_start(self)
         messages.addWidget(self.welcome, 1)
         self.chat = ChatTranscript()
         self.chat.hide()
         messages.addWidget(self.chat, 3)
         self.workspace_button = button("工作窗口", lambda: self.open_inspector(1))
+        self.workspace_button.setObjectName("ComposeAction")
         self.workspace_button.setToolTip("查看当前记录的波形与已保存参数")
 
         box = QFrame()
@@ -358,17 +388,25 @@ class Studio(QMainWindow):
         self.desktop_indicator.hide()
         compose.addWidget(self.desktop_indicator)
         self.edit = Composer()
-        self.edit.setPlaceholderText("直接问我，也可以把流程、步骤或文件拖到这里…")
+        self.edit.setPlaceholderText("输入消息，或拖入记录、步骤和文件…")
         self.edit.send_requested.connect(self.submit)
         compose.addWidget(self.edit)
         row = QHBoxLayout()
         self.refs_button = button("引用项目", self.toggle_library)
+        self.refs_button.setObjectName("ComposeAction")
+        self.refs_button.setIcon(icon("mdi6.link-variant"))
         self.refs_button.setCheckable(True)
         row.addWidget(self.refs_button)
-        row.addWidget(button("附件", self.choose_files))
+        attach_file = button("附件", self.choose_files)
+        attach_file.setObjectName("ComposeAction")
+        attach_file.setIcon(icon("mdi6.paperclip"))
+        row.addWidget(attach_file)
         row.addWidget(self.workspace_button)
         row.addStretch()
-        self.send = button("发送  ↑", self.submit, True)
+        self.send = button("", self.submit, True)
+        self.send.setIcon(icon("mdi6.arrow-up", theme.C["on_accent"]))
+        self.send.setToolTip("发送消息（Enter）")
+        self.send.setAccessibleName("发送消息")
         row.addWidget(self.send)
         compose.addLayout(row)
         messages.addWidget(box)
@@ -413,6 +451,7 @@ class Studio(QMainWindow):
                         control.currentIndexChanged.connect(self.queue_work_update)
             self.host.runner.busy_changed.connect(self.queue_work_update)
         self.threads.currentIndexChanged.connect(self.switch_conversation)
+        self.edit.textChanged.connect(self.chat_changed)
         self.flow.itemDoubleClicked.connect(lambda item: self.inspect("步骤参数", self.step(item.text())))
         self.allflow.itemDoubleClicked.connect(lambda _: self.attach(("flow","全部步骤")))
         self.tables.itemDoubleClicked.connect(lambda item: self.inspect(item.text(), self.state["tables"][item.text()], True))
@@ -423,6 +462,7 @@ class Studio(QMainWindow):
         self.sync_refs()
         if self.prefs.contains("provider"):
             self.models_button.setText(self.provider)
+        self.load_conversations()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -464,30 +504,7 @@ class Studio(QMainWindow):
         self.edit.setFocus()
 
     def apply_theme(self):
-        c = theme.C
-        self.setStyleSheet(theme.QSS + f"""
-            QWidget#ChatPane {{background:{c['panel']};}}
-            QWidget#left {{background:{c['rail']};}}
-            QLabel#heading {{font-size:15px;font-weight:600;}}
-            QLabel#welcome {{font-size:16px;color:{c['text2']};font-weight:600;}}
-            QTextBrowser {{border:0;border-radius:6px;background:{c['card']};font-size:14px;padding:8px;}}
-            QWidget#Transcript {{background:{c['panel']};}}
-            QFrame#UserBubble {{background:{c['soft']};border-radius:10px;}}
-            QFrame#ReplyBubble {{background:{c['card']};border:1px solid {c['line']};border-radius:10px;}}
-            QLabel#MessageAuthor {{color:{c['muted']};font-size:11px;font-weight:600;background:transparent;}}
-            QTextBrowser#MessageBody {{background:transparent;color:{c['text']};border:0;padding:0;font-size:14px;}}
-            QFrame#UserBubble QLabel#MessageAuthor {{color:{c['on_soft']};}}
-            QFrame#Activity {{background:transparent;border-left:2px solid {c['accent']};}}
-            QPushButton#ActivityHeading {{background:transparent;border:0;text-align:left;color:{c['muted']};padding:3px 0;}}
-            QPushButton#ReviewChanges {{background:{c['soft']};color:{c['on_soft']};border:0;padding:6px 12px;}}
-            QFrame#AssistantInspector {{background:{c['rail']};border:1px solid {c['line']};border-radius:10px;}}
-            QFrame#AssistantInspector QTabWidget::pane {{border:0;}}
-            QFrame#ChatReferences {{background:{c['card']};border:1px solid {c['line']};border-radius:10px;}}
-            QFrame#ChatReferences QPushButton {{text-align:left;}}
-            QFrame#composer {{border:1px solid {c['line']};border-radius:8px;background:{c['field']};}}
-            QFrame#composer QPlainTextEdit {{border:0;padding:0;background:transparent;}}
-            QPushButton#primary {{background:{c['accent']};color:{c['on_accent']};border-color:{c['accent']};}}
-        """)
+        self.setStyleSheet(chat_appearance.stylesheet())
 
     def toggle_library(self, visible):
         if self.host:
@@ -529,6 +546,9 @@ class Studio(QMainWindow):
             self.desktop_indicator.show()
 
     def bind_project(self):
+        self.error_guide.invalidate()
+        self.loading_chat = True
+        self.save_timer.stop()
         self.stop_workflow()
         self.previous_workflow = None
         self.stop_desktop()
@@ -546,10 +566,7 @@ class Studio(QMainWindow):
             if session["chat"] is not self.chat:
                 session["chat"].deleteLater()
         self.sessions.clear()
-        self.session_id = 0
-        with QSignalBlocker(self.threads):
-            self.threads.clear()
-            self.threads.addItem("新对话", 0)
+        self.entries = []
         self.bound=self.host.project
         self.event_refs={}
         self.record_sources={}
@@ -569,6 +586,7 @@ class Studio(QMainWindow):
         self.sync_refs()
         self.state=bridge.session_state(self.host)
         self.refresh()
+        self.load_conversations()
 
     def current_snapshot(self):
         latest=bridge.session_state(self.host)
@@ -619,6 +637,8 @@ class Studio(QMainWindow):
         self.attach((kind,name))
 
     def eventFilter(self, obj, event):
+        if obj is self.thread_heading and event.type() == QEvent.Resize:
+            self.update_thread_heading()
         if event.type() in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
             mime = event.mimeData()
             if mime.hasFormat(MIME) or mime.hasUrls():
@@ -755,6 +775,7 @@ class Studio(QMainWindow):
         return key,self.provider,self.prefs.value(self.provider+"/model",model),base
 
     def sync_refs(self):
+        self.chat_changed()
         self.attachment_label.setText(f"{len(self.refs)} 个引用")
         metrics = self.attachment_label.fontMetrics()
         self.attachment_label.setToolTip("\n".join(metrics.elidedText(name, Qt.ElideMiddle, 320)
@@ -808,11 +829,15 @@ class Studio(QMainWindow):
                 continue
             captured.append((kind, name, data))
         if captured:
+            self.remember_references([(kind, name) for kind, name, data in captured])
             card = QFrame()
             card.setObjectName("ChatReferences")
             layout = QVBoxLayout(card)
-            layout.setContentsMargins(9, 6, 9, 6)
-            layout.addWidget(self.heading(f"本轮引用 · {len(captured)}"))
+            layout.setContentsMargins(11, 7, 11, 7)
+            layout.setSpacing(3)
+            caption = QLabel(f"本轮引用 · {len(captured)}")
+            caption.setObjectName("ReferencesCaption")
+            layout.addWidget(caption)
             def show_all():
                 files = QListWidget()
                 for idx, (_, name, _) in enumerate(captured):
@@ -822,16 +847,23 @@ class Studio(QMainWindow):
             for kind, name, data in captured[:2]:
                 kind_label = {"flow":"流程", "step":"步骤", "attachment":"文件", "table":"工作表"}[kind]
                 title = f"脑电文件　{Path(self.record_sources[name]).name}" if kind=="table" and name in self.record_sources else f"{kind_label}　{name}"
-                link = button(title, lambda _=False,k=kind,n=name,d=data: self.open_reference(k,n,d))
+                link = ElidedButton(title)
+                link.setAccessibleName(title)
+                link.setIcon(icon({"flow":"mdi6.source-branch", "step":"mdi6.tune",
+                                   "attachment":"mdi6.paperclip", "table":"mdi6.table"}[kind]))
+                link.clicked.connect(lambda _=False,k=kind,n=name,d=data: self.open_reference(k,n,d))
                 link.setToolTip(name)
-                link.setMinimumWidth(0)
-                link.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
                 layout.addWidget(link)
+                path = self.record_sources.get(name) if kind=="table" else None
+                if kind=="attachment" and data.get("path"):
+                    from ..core.reading import RAW_EXTS
+                    if str(data["path"]).lower().endswith(tuple(RAW_EXTS)):
+                        path = data["path"]
+                if path:
+                    layout.addWidget(ReferenceWave(path))
             if len(captured)>2:
                 layout.addWidget(button(f"查看全部 {len(captured)} 个引用", show_all))
             self.chat.rows.insertWidget(self.chat.rows.count()-1, card)
-        if self.bound:
-            self.chat.action_button("工作窗口　›　查看当前记录", lambda: self.open_inspector(1))
 
     def open_review(self):
         if self.proposals:
@@ -915,14 +947,210 @@ class Studio(QMainWindow):
         self.ica_dirs.clear()
         self.sync_refs()
 
+    def _blank_entry(self):
+        cid = new_id()
+        self.catalog[cid] = dict(id=cid, title="新对话", deleted=False, revision=0)
+        return cid
+
+    def load_conversations(self):
+        folder = self.bound.folder if self.bound else None
+        self.store = ConversationStore(folder) if folder else None
+        self.chat_dirty = False
+        self.catalog = {}
+        selected = None
+        try:
+            if self.store:
+                self.catalog, selected = self.store.catalog()
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            self.warn(f"项目对话历史未能读取：{exc}")
+        active = [cid for cid, row in self.catalog.items() if not row["deleted"]]
+        self.session_id = selected if selected in active else active[-1] if active else self._blank_entry()
+        self.sync_titles()
+        self.show_conversation()
+        self.thread_library.reset()
+        self._restore_saved()
+        self.loading_chat = False
+        self.chat_dirty = False
+
+    def _restore_saved(self):
+        entry = self.catalog[self.session_id]
+        if not self.store or not entry["revision"]:
+            return
+        try:
+            saved = self.store.read(self.session_id)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            self.warn(f"无法恢复对话：{exc}")
+            return
+        self.entries = saved.get("entries", [])
+        self.history = saved.get("history", [])
+        self.edit.setPlainText(saved.get("draft", ""))
+        for event in self.entries:
+            if event["kind"] == "message":
+                self.chat.message(event["who"], event["text"], markdown=event["who"] in engine.PROVIDERS)
+            elif event["kind"] == "tools":
+                self.chat.restored_activity(event["lines"])
+            elif event["kind"] == "refs":
+                self.chat.message("本轮引用", " · ".join(event["names"]))
+        if saved.get("pending"):
+            self.chat.message("修改预览", "上次还有未采用的建议。请根据当前项目重新生成预览。")
+        # Attachments and tool capabilities need a new explicit reference after reopening.
+        missing = []
+        steps = {step["name"] for step in self.state["flow"]}
+        for kind, name in saved.get("refs", []):
+            if kind == "flow" or (kind == "step" and name in steps) or (kind == "table" and name in self.state["tables"]):
+                self.refs.append((kind, name))
+            else:
+                missing.append(name)
+        if missing:
+            self.chat.message("上次引用", "、".join(missing) + "。若要继续使用，请重新引用当前文件。")
+        self.sync_refs()
+        self.chat.setVisible(bool(self.entries or missing or saved.get("pending")))
+        self.welcome.setVisible(self.chat.isHidden())
+
+    def chat_changed(self):
+        if self.loading_chat:
+            return
+        self.chat_dirty = True
+        self.save_timer.start()
+
+    def remember_references(self, refs):
+        names = [name for _, name in refs]
+        if names:
+            self.entries.append({"kind": "refs", "names": names})
+            self.chat_changed()
+
+    def flush_conversation(self):
+        self.save_timer.stop()
+        if self.loading_chat or not self.chat_dirty:
+            return True
+        if self.store:
+            entry = self.catalog[self.session_id]
+            def clean(value):
+                return safe_text(value, self.keys.values())
+            # Persist conversational text and compact receipts only. Never serialize worker
+            # requests, tool payloads, raw attachment contents, keys or executable previews.
+            transcript = [{k: clean(v) if isinstance(v, str) else [clean(s) for s in v]
+                           for k, v in event.items()} for event in self.entries]
+            payload = dict(entries=transcript, history=[{"role": m["role"], "content": clean(m["content"])}
+                           for m in self.history if isinstance(m.get("content"), str)],
+                           draft=clean(self.edit.toPlainText()), pending=len(self.proposals),
+                           refs=[[kind, clean(name)] for kind, name in self.refs])
+            try:
+                entry["title"] = clean(entry["title"])
+                self.store.save(entry, payload)
+            except (ValueError, sqlite3.Error, OSError) as exc:
+                message = f"对话历史未保存：{exc}"
+                self.history_button.setToolTip(message)
+                (self.host or self).statusBar().showMessage(message)
+                return False
+        self.chat_dirty = False
+        return True
+
+    def finish_conversation(self):
+        if self.flush_conversation():
+            return True
+        discard = QMessageBox.question(self, "对话未保存", self.history_button.toolTip() + "。放弃未保存的聊天内容吗？",
+                                       QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        return discard == QMessageBox.Yes
+
+    def sync_titles(self):
+        with QSignalBlocker(self.threads):
+            self.threads.clear()
+            for cid, entry in self.catalog.items():
+                if not entry["deleted"]:
+                    self.threads.addItem(entry["title"], cid)
+            self.threads.setCurrentIndex(self.threads.findData(self.session_id))
+        self.history_button.setToolTip("管理对话 · " + self.catalog[self.session_id]["title"])
+        self.update_thread_heading()
+
+    def update_thread_heading(self):
+        name = self.catalog.get(self.session_id, {}).get("title", "新对话")
+        title = "AI 助手" if name == "新对话" else name
+        label = self.thread_heading
+        label.setToolTip(title)
+        label.setText(label.fontMetrics().elidedText(title, Qt.ElideRight, max(1, label.width())))
+
+    def show_thread_history(self):
+        self.thread_library.reset()
+        self.chat_views.setCurrentWidget(self.thread_library)
+
+    def show_conversation(self):
+        self.chat_views.setCurrentWidget(self.splitter)
+
+    def open_conversation(self, cid):
+        if cid == self.session_id:
+            self.show_conversation()
+        else:
+            self.threads.setCurrentIndex(self.threads.findData(cid))
+
+    def rename_conversation(self, cid, name):
+        name = safe_text(name.strip()[:120], self.keys.values())
+        if not name or not self._change_entry(cid, title=name):
+            return False
+        self.sync_titles()
+        return True
+
+    def _change_entry(self, cid, *, title=None, deleted=None, permanent=False):
+        entry = self.catalog[cid]
+        if cid == self.session_id and not self.flush_conversation():
+            return False
+        try:
+            if permanent:
+                if not entry["deleted"]:
+                    return False
+                if self.store and entry["revision"]:
+                    self.store.purge(entry)
+                del self.catalog[cid]
+                return True
+            title = title if title is not None else entry["title"]
+            deleted = bool(entry["deleted"] if deleted is None else deleted)
+            if self.store:
+                if not entry["revision"]:
+                    self.store.save(entry, {})
+                self.store.change(entry, title, deleted)
+            else:
+                entry.update(title=title, deleted=deleted)
+            return True
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            self.warn(f"无法更新对话：{exc}")
+            return False
+
+    def delete_conversation(self, cid, permanent=False):
+        if cid == self.session_id and self.worker and self.worker.isRunning():
+            self.warn("请等本轮请求结束后再删除当前对话。")
+            return False
+        if not self._change_entry(cid, deleted=True, permanent=permanent):
+            return False
+        if cid == self.session_id:
+            next_id = next((k for k in reversed(self.catalog) if not self.catalog[k]["deleted"]), None)
+            if next_id is None:
+                next_id = self._blank_entry()
+                self.threads.addItem("新对话", next_id)
+            self.open_conversation(next_id)
+        if permanent:
+            cached = self.sessions.pop(cid, None)
+            if cached:
+                cached["chat"].deleteLater()
+        self.sync_titles()
+        return True
+
+    def restore_conversation(self, cid):
+        if not self._change_entry(cid, deleted=False):
+            return False
+        self.sync_titles()
+        return True
+
     def reset_chat(self):
         if self.worker and self.worker.isRunning():
             return self.warn("请等本轮请求结束。")
+        self.error_guide.invalidate()
         self.previous_workflow = None
         self.toggle_library(False)
         self.stop_desktop()
         self.history.clear()
         self.chat.clear()
+        self.entries.clear()
+        self.chat_changed()
         self.review_links.clear()
         self.chat.hide()
         self.welcome.show()
@@ -937,9 +1165,16 @@ class Studio(QMainWindow):
     def new_conversation(self):
         if self.worker and self.worker.isRunning():
             return self.warn("当前对话仍在执行，结束后可新建对话。")
-        index = self.threads.count()
-        self.threads.addItem("新对话", index)
-        self.threads.setCurrentIndex(index)
+        if not self.flush_conversation():
+            return
+        current = self.catalog[self.session_id]
+        if not current["revision"] and not self.entries and not self.edit.toPlainText() and not self.refs:
+            self.show_conversation()
+            self.edit.setFocus()
+            return
+        cid = self._blank_entry()
+        self.threads.addItem("新对话", cid)
+        self.threads.setCurrentIndex(self.threads.findData(cid))
 
     def switch_conversation(self, index):
         if index < 0 or self.session_id == self.threads.itemData(index):
@@ -948,14 +1183,20 @@ class Studio(QMainWindow):
             with QSignalBlocker(self.threads):
                 self.threads.setCurrentIndex(self.threads.findData(self.session_id))
             return self.warn("当前对话仍在执行，结束后可切换。")
+        if not self.flush_conversation():
+            with QSignalBlocker(self.threads):
+                self.threads.setCurrentIndex(self.threads.findData(self.session_id))
+            return
+        self.loading_chat = True
         self.stop_desktop()
         self.close_inspector()
-        fields = ("chat", "refs", "files", "ica_dirs", "history", "trace", "proposals",
+        fields = ("chat", "entries", "event_refs", "record_sources", "refs", "files", "ica_dirs", "history", "trace", "proposals",
                   "review_links", "previous_workflow", "undo")
         archive = {name: getattr(self, name) for name in fields}
         archive.update(draft=self.edit.toPlainText(), visible=not self.chat.isHidden(),
                        checked=[self.pending.item(i).checkState() for i in range(self.pending.count())])
         self.sessions[self.session_id] = archive
+        self.error_guide.invalidate()
         self.session_id = self.threads.itemData(index)
         self.message_layout.removeWidget(self.chat)
         self.chat.hide()
@@ -970,6 +1211,7 @@ class Studio(QMainWindow):
             self.chat.viewport().installEventFilter(self)
             self.refs, self.ica_dirs, self.history, self.trace = [], [], [], []
             self.files, self.proposals, self.review_links, self.undo = {}, [], [], []
+            self.entries, self.event_refs, self.record_sources = [], {}, {}
             self.previous_workflow = None
         self.message_layout.insertWidget(self.message_layout.indexOf(self.welcome)+1, self.chat, 3)
         self.chat.setVisible(bool(old and old["visible"]))
@@ -985,6 +1227,16 @@ class Studio(QMainWindow):
         self.pending.setCurrentRow(0 if self.proposals else -1)
         self.preview(self.pending.currentRow())
         self.sync_refs()
+        if not old:
+            self._restore_saved()
+        self.update_thread_heading()
+        self.show_conversation()
+        self.loading_chat = False
+        if self.store:
+            try:
+                self.store.select(self.session_id)
+            except (sqlite3.Error, OSError) as exc:
+                self.warn(f"下次打开时可能无法恢复当前选项：{exc}")
 
     def choose_files(self):
         paths,_=QFileDialog.getOpenFileNames(self,"添加聊天附件","","所有文件 (*)")
@@ -1253,10 +1505,15 @@ class Studio(QMainWindow):
         self.welcome.hide()
         self.chat.show()
         self.chat.message(who, text, markdown=who in engine.PROVIDERS)
+        self.entries.append(dict(kind="message", who=who, text=text))
         if who == "你":
             index = self.threads.currentIndex()
             if self.threads.itemText(index) == "新对话":
-                self.threads.setItemText(index, " ".join(text.split())[:20] or "对话")
+                title = safe_text(" ".join(text.split()), self.keys.values())[:20] or "对话"
+                self.threads.setItemText(index, title)
+                self.catalog[self.session_id]["title"] = title
+                self.update_thread_heading()
+        self.chat_changed()
 
     def submit(self):
         q=self.edit.toPlainText().strip()
@@ -1452,6 +1709,13 @@ class Studio(QMainWindow):
             if worker.retry_cancel is not None:
                 worker.retry_cancel.hide()
             worker.activity.record(event)
+            if event["phase"] == "error":
+                self.error_guide.report("助手操作", event["result"].get("error", ""), remote=False)
+            if event["phase"] in ("done", "error") and worker.activity.entries:
+                if not self.entries or self.entries[-1]["kind"] != "tools":
+                    self.entries.append({"kind": "tools", "lines": []})
+                self.entries[-1]["lines"].append(worker.activity.entries[-1])
+                self.chat_changed()
             if event["phase"] == "done" and event.get("tool") == "inspect_project":
                 args = event["args"]
                 kind, name = args.get("kind"), args.get("target")
@@ -1498,6 +1762,8 @@ class Studio(QMainWindow):
             elif not self.edit.toPlainText().strip():
                 self.edit.setPlainText(worker.question)
             self.say("已停止" if stopped else "请求失败", msg)
+            if not stopped:
+                self.error_guide.report("模型请求", msg, remote=False)
 
     def finished(self):
         if self.workflow and self.workflow.analysis and self.worker.bound is self.bound:
@@ -1509,6 +1775,7 @@ class Studio(QMainWindow):
         self.workflow_pause.setChecked(False)
         self.stop_desktop()
         self.send.setEnabled(True)
+        self.flush_conversation()
 
     def demo(self):
         """完全本地的交互示例，清楚区分远端模型回复。"""
@@ -1549,6 +1816,8 @@ class Studio(QMainWindow):
         self.add_proposals(props)
 
     def add_proposals(self,props):
+        if props:
+            self.chat_changed()
         incoming = {(p["fit"], p["component"]) for p in props if p["kind"] == "ica"}
         for i in reversed(range(len(self.proposals))):
             old = self.proposals[i]
@@ -1579,7 +1848,8 @@ class Studio(QMainWindow):
             group = len(self.review_links)
             for prop in self.proposals[first_new:]:
                 prop["_review_group"] = group
-            link = self.chat.review_button(len(self.proposals)-first_new, lambda: self.review_group(group))
+            titles = [p["title"] for p in self.proposals[first_new:]]
+            link = self.chat.review_button(len(titles), lambda: self.review_group(group), titles)
             self.review_links.append((link, group))
 
     def select_proposal(self, item):
@@ -1670,6 +1940,7 @@ class Studio(QMainWindow):
         self.tabs.setCurrentIndex(0 if p["kind"]=="table" else 1)
 
     def dismiss(self):
+        self.chat_changed()
         i = self.pending.currentRow()
         if i >= 0:
             self.proposals.pop(i)
@@ -1786,5 +2057,8 @@ class Studio(QMainWindow):
         if self.worker and self.worker.isRunning():
             self.warn("本轮请求正在执行，请在结束后关闭窗口。")
             event.ignore()
-        else:
+        elif self.finish_conversation():
+            self.error_guide.invalidate()
             event.accept()
+        else:
+            event.ignore()

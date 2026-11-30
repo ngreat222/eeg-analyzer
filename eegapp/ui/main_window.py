@@ -4,7 +4,7 @@ from datetime import datetime
 
 from PySide6.QtCore import QSettings, QSize, Qt
 from PySide6.QtGui import QAction, QTextCursor
-from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QToolButton,
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu,
                                QMessageBox, QPlainTextEdit, QProgressBar, QStackedWidget,
                                QVBoxLayout, QWidget, QSizePolicy, QScrollArea, QSplitter, QToolBar)
 
@@ -19,9 +19,11 @@ from .cnn_page import CNNPage
 from .common import LOG, TaskRunner, log
 from .events_page import EventsPage
 from .preprocess_page import PreprocessPage
-from .project_page import ProjectPage, ask_project_name
+from .project_page import ProjectPage
+from .project_dialogs import PROJECTS_ROOT, choose_existing_folder, choose_new_folder
+from .popup_appearance import check_qss, popup_appearance
 from .report_page import ReportPage
-from .widgets import btn, icon, label
+from .widgets import ToolbarMenuButton, btn, icon, label
 from .workspace_surface import WorkspaceCanvas
 
 NAV = [("项目", "mdi6.folder-multiple-outline", ProjectPage),
@@ -42,33 +44,17 @@ PREP_PAGES = ("项目", "预处理", "批量预处理", "事件")
 ANALYSIS_METHODS = ("ERP", "时频", "RSA", *DecodePage.METHODS)
 BATCH_PAGES = ("批量分析", "批量预处理")
 
-PROJECTS_ROOT = os.path.join(os.path.expanduser("~"), "Documents", "脑电分析项目")
-
-
-def _check_qss():
-    """勾选框里的对勾：QSS 只能引用图片文件，所以把图标画成 png 放到临时目录。"""
-    import tempfile
-    try:
-        path = os.path.join(tempfile.gettempdir(), "eeg_analyzer_check.png")
-        icon("mdi6.check-bold", "#ffffff").pixmap(32, 32).save(path)
-        url = path.replace("\\", "/")
-        return (f"\nQCheckBox::indicator:checked, QTableView::indicator:checked, QListView::indicator:checked "
-                f"{{ image: url({url}); }}\n")
-    except Exception:  # noqa: BLE001
-        return ""
-
-
 class MainWindow(QMainWindow):
-    def __init__(self, settings=None):
+    def __init__(self, settings=None, *, on_home=None, updates=None):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} {__version__}")
         self.resize(1520, 940)
-        # 样式只加在主窗口上（对话框是它的子窗口，会继承）；MNE 的波形浏览器有自己的主题，不能被它影响
-        self.setStyleSheet(theme.QSS + _check_qss())
+        popup_appearance().refresh()
+        self.setStyleSheet(theme.QSS + check_qss())
         self.project = None
+        self._closing = False
+        self._diagnostic_generation = 0
         self.area = "prepare"
-        self.last_prepare = "项目"
-        self.last_analysis = "ERP"
         self.last_method = "ERP"
         self.navigation_visit = 0
         self.reports = []
@@ -123,15 +109,17 @@ class MainWindow(QMainWindow):
         self.addToolBar(bar)
         bar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         bar.setIconSize(QSize(16,16))
+        if on_home is not None:
+            home = bar.addAction(icon("mdi6.home-outline", C["text2"]), "欢迎页")
+            home.triggered.connect(on_home)
+            bar.widgetForAction(home).setAccessibleName("欢迎页")
         self.location = label("BIAP 工作台", "Sub")
         bar.addWidget(self.location)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         bar.addWidget(spacer)
-        views = QToolButton()
-        views.setText("视图")
+        views = ToolbarMenuButton("视图")
         views.setAccessibleName("工作窗口与 AI 助手视图")
-        views.setPopupMode(QToolButton.InstantPopup)
         menu = QMenu(views)
         views.setMenu(menu)
         bar.addWidget(views)
@@ -176,13 +164,20 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.progress)
         self.statusBar().setSizeGripEnabled(False)
         from .update_dialog import UpdateController
-        self.updates = UpdateController(self, self.update_button, schedule=settings is None)
+        self.updates = updates or UpdateController(self, self.update_button, schedule=settings is None)
+        if updates is not None:
+            self.update_button.clicked.connect(updates.show)
         LOG.message.connect(self._append_log)
         self.runner.busy_changed.connect(self._busy)
+        self.runner.issue_context = self.diagnostic_context
+        self.runner.failure_reported.connect(self.explain_failure)
+        from .error_assistant import WorkspaceWarnings
+        self.warning_monitor = WorkspaceWarnings(self)
+        QApplication.instance().installEventFilter(self.warning_monitor)
         self.goto("项目")
         log(f"{APP_NAME} {__version__} 已启动")
         last = self.settings.value("last_project", "")
-        if last and os.path.exists(os.path.join(last, "project.json")):
+        if on_home is None and last and os.path.exists(os.path.join(last, "project.json")):
             try:
                 self.set_project(pj.Project.load(last), quiet=True)
                 log(f"已打开上次的项目：{last}")
@@ -190,6 +185,18 @@ class MainWindow(QMainWindow):
                 log(f"上次的项目打不开：{e}")
 
     # ------------------------------------------------------------ 导航
+    def diagnostic_context(self):
+        return self.project, self._diagnostic_generation
+
+    def explain_failure(self, origin, title, message, details=""):
+        if self._closing or origin is None or self.project is not origin[0]:
+            return
+        if origin[1] != self._diagnostic_generation:
+            return
+        self.ai_action.setChecked(True)
+        if self.assistant is not None:
+            self.assistant.error_guide.report(title, message, details)
+
     def show_project_sources(self, visible):
         if visible:
             self.ai_action.setChecked(True)
@@ -207,7 +214,7 @@ class MainWindow(QMainWindow):
                 return
             self.panels.addWidget(self.assistant)
             width = self.panels.width()
-            assistant_width = min(860, max(400, int(width * .57)))
+            assistant_width = min(520, max(360, int(width * .35)))
             self.panels.setSizes([max(320, width - assistant_width), assistant_width])
         if self.assistant is not None:
             if not visible:
@@ -226,7 +233,7 @@ class MainWindow(QMainWindow):
                 return
         self.work_area.setVisible(visible)
         if self.pages:
-            self.show_area(self.work_zone())
+            self.show_area(self.work_zone(), reveal=False)
 
     def discuss_quality(self, summary):
         self.ai_action.setChecked(True)
@@ -269,25 +276,28 @@ class MainWindow(QMainWindow):
         self.nav.setExclusive(True)
         self.nav_btns = {}
         self.area_buttons, self.area_links = {}, {}
-        areas = (("prepare", "mdi6.tune-variant", PREP_PAGES),
-                 ("analysis", "mdi6.chart-line", (*ANALYSIS_METHODS, "批量分析", "报告")),
-                 ("ai", "mdi6.brain", ("CNN",)))
-        for key, glyph, _ in areas:
-            switch = self._rail_btn(AREA_TITLES[key], glyph)
+        areas = (("prepare", PREP_PAGES),
+                 ("analysis", (*ANALYSIS_METHODS, "批量分析", "报告")),
+                 ("ai", ("CNN",)))
+        lay.addSpacing(8)
+        for key, children in areas:
+            switch = self._rail_btn(AREA_TITLES[key], "mdi6.chevron-right")
+            switch.setObjectName("NavSection")
             switch.setCheckable(True)
-            switch.clicked.connect(lambda _=False, area=key: self.enter_area(area))
+            switch.setAccessibleDescription("展开子菜单")
+            switch.toggled.connect(lambda opened, area=key: self._expand_section(area, opened))
             lay.addWidget(switch)
             self.area_buttons[key] = switch
-        lay.addSpacing(10)
-        for key, _, children in areas:
             group = QWidget()
+            group.hide()
             links = QVBoxLayout(group)
-            links.setContentsMargins(21, 0, 0, 5)
-            links.setSpacing(1)
+            links.setContentsMargins(13, 2, 0, 6)
+            links.setSpacing(2)
             self.area_links[key] = group
             lay.addWidget(group)
             for name in children:
                 b = btn(NAV_TEXT[name], lambda _=False, dest=name: self.open_work_page(dest), "nav")
+                b.setObjectName("NavPage")
                 b.setCheckable(True)
                 self.nav.addButton(b)
                 self.nav_btns[name] = b
@@ -327,14 +337,19 @@ class MainWindow(QMainWindow):
 
     def _algorithm_changed(self, method):
         if method in DecodePage.METHODS and self.stack.currentWidget() is self.pages["解码"]:
-            self.last_method = self.last_analysis = method
+            self.last_method = method
             self.show_area("analysis")
 
-    def show_area(self, area):
+    def _expand_section(self, area, opened):
+        button = self.area_buttons[area]
+        button.setIcon(icon("mdi6.chevron-down" if opened else "mdi6.chevron-right", C["text2"]))
+        button.setAccessibleDescription("收起子菜单" if opened else "展开子菜单")
+        self.area_links[area].setVisible(opened)
+
+    def show_area(self, area, *, reveal=True):
         self.area = area
-        for key, button in self.area_buttons.items():
-            button.setChecked(key == area)
-            self.area_links[key].setVisible(key == area)
+        if reveal:
+            self.area_buttons[area].setChecked(True)
         page = self.stack.currentWidget()
         name = next(k for k, p in self.pages.items() if p is page)
         if name == "解码":
@@ -343,27 +358,22 @@ class MainWindow(QMainWindow):
         self.location.setText(AREA_TITLES[area] + "    /    " + NAV_TEXT[name]
                               if self.work_action.isChecked() else "AI 助手")
 
-    def enter_area(self, area):
-        if area == "prepare":
-            self.open_work_page(self.last_prepare)
-        elif area == "ai":
-            self.open_work_page("CNN")
-        else:
-            self.open_work_page(self.last_analysis)
-
     def show_work(self):
         if not self.work_action.isChecked():
             self.work_action.setChecked(True)
             self.ai_action.setChecked(False)
 
     def open_work_page(self, name):
+        current = self.stack.currentWidget()
+        if (current is self.pages.get(name)
+                or (current is self.pages["解码"] and current.method.currentText() == name)):
+            self.show_work()
+            self.show_area(self.work_zone())
+            return
         if name in ANALYSIS_METHODS or name == "CNN":
             self.open_analysis(name)
             return
         self.show_work()
-        if self.stack.currentWidget() is self.pages[name]:
-            self.show_area(self.work_zone())
-            return
         self.goto(name)
 
     def open_analysis(self, method=None, *, subject=None, record_id=None):
@@ -415,14 +425,10 @@ class MainWindow(QMainWindow):
                 rows = current._selected()
                 if len(rows) == 1 and rows[0][1]:
                     subject = rows[0][1].id
-        if name in PREP_PAGES:
-            self.last_prepare = name
-        elif name in ANALYSIS_METHODS:
-            self.last_method = self.last_analysis = name
-        elif name == "批量分析":
-            self.last_analysis = name
+        if name in ANALYSIS_METHODS:
+            self.last_method = name
         elif name == "解码":
-            self.last_method = self.last_analysis = page.method.currentText()
+            self.last_method = page.method.currentText()
         elif name == "CNN":
             self.last_method = "CNN"
         self.stack.setCurrentWidget(page)
@@ -450,8 +456,9 @@ class MainWindow(QMainWindow):
         if p is not self.project:
             if not self.commit_focused_input() or not self.finish_mark_editors():
                 return
-            self.last_prepare = "项目"
-            self.last_method = self.last_analysis = "ERP"
+            if self.assistant is not None and not self.assistant.finish_conversation():
+                return
+            self.last_method = "ERP"
             for viewer in list(self._windows):
                 viewer.close()
             page = self.pages["预处理"]
@@ -460,7 +467,7 @@ class MainWindow(QMainWindow):
         self.reports = self._project_reports.setdefault(os.path.normcase(p.folder), [])
         from .project_bridge import restore_analysis
         restore_analysis(self)
-        if self.assistant is not None:
+        if self.assistant is not None and self.assistant.bound is not p:
             self.assistant.bind_project()
         if self.project_sources is not None:
             self.project_sources.fill()
@@ -493,21 +500,15 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def new_project(self):
-        name = ask_project_name(self, f"项目_{datetime.now():%Y%m%d}")
-        if not name:
+        try:
+            folder = choose_new_folder(self, PROJECTS_ROOT)
+            if folder is None:
+                return None
+            p = pj.Project(folder)
+            p.save()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "无法新建项目", str(exc))
             return None
-        os.makedirs(PROJECTS_ROOT, exist_ok=True)
-        folder = QFileDialog.getExistingDirectory(self, "项目保存在哪个文件夹（会在里面新建一个同名文件夹）",
-                                                  PROJECTS_ROOT)
-        if not folder:
-            return None
-        path = os.path.join(folder, name)
-        if os.path.exists(os.path.join(path, "project.json")):
-            QMessageBox.warning(self, "已存在", f"{path} 已经是一个项目，请换个名字或直接打开它。")
-            return None
-        os.makedirs(path, exist_ok=True)
-        p = pj.Project(path, name)
-        p.save()
         self.set_project(p)
         return p
 
@@ -523,15 +524,17 @@ class MainWindow(QMainWindow):
         return p
 
     def open_project(self):
-        folder = QFileDialog.getExistingDirectory(self, "选择项目文件夹（里面有 project.json）",
-                                                  self.project.folder if self.project else PROJECTS_ROOT)
+        folder = choose_existing_folder(self, self.project.folder if self.project else PROJECTS_ROOT)
         if not folder:
             return
-        if not os.path.exists(os.path.join(folder, "project.json")):
-            QMessageBox.warning(self, "不是项目文件夹", "这个文件夹里没有 project.json。")
+        try:
+            project = pj.Project.load(folder)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            QMessageBox.warning(self, "无法打开项目", str(exc))
             return
-        self.set_project(pj.Project.load(folder))
-        self.goto("项目")
+        self.set_project(project)
+        if self.project is project:
+            self.goto("项目")
 
     def save_project(self):
         if self.project:
@@ -638,6 +641,9 @@ class MainWindow(QMainWindow):
         if not self.commit_focused_input() or not self.finish_mark_editors():
             e.ignore()
             return
+        if self.assistant is not None and not self.assistant.finish_conversation():
+            e.ignore()
+            return
         if self.project:
             try:
                 self.project.save()
@@ -652,6 +658,9 @@ class MainWindow(QMainWindow):
             except Exception:  # noqa: BLE001
                 pass
         self.updates.shutdown()
+        self._closing = True
+        if self.assistant is not None:
+            self.assistant.error_guide.invalidate()
         e.accept()
         if self.runner.busy:
             os._exit(0)

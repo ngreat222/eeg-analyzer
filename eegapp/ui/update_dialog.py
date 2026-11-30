@@ -10,7 +10,6 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QProgressBar, QVB
 
 from .. import __version__
 from ..core import updater
-from .widgets import btn, label
 
 
 class _TransferSignals(QObject):
@@ -81,6 +80,7 @@ class UpdateController(QObject):
         self.dialog.activateWindow()
 
     def _make_dialog(self):
+        from .widgets import btn, label
         self.dialog = dialog = QDialog(self.window)
         dialog.setWindowTitle("BIAP 软件更新")
         dialog.resize(410, 245)
@@ -143,9 +143,24 @@ class UpdateController(QObject):
             else:
                 self._check()
 
+    def set_host(self, window, button):
+        if self.dialog is not None and self.window is not window:
+            visible = self.dialog.isVisible()
+            self.dialog.setParent(window, self.dialog.windowFlags())
+            if visible:
+                self.dialog.show()
+        button.setText(self.button.text())
+        self.window, self.button = window, button
+
+    def is_busy(self):
+        workspace = getattr(self.window, "workspace", self.window)
+        if workspace is None:
+            return False
+        ai = workspace.assistant
+        return workspace.runner.busy or bool(ai and ai.worker and ai.worker.isRunning())
+
     def _can_install(self):
-        ai = self.window.assistant
-        if self.window.runner.busy or (ai and ai.worker and ai.worker.isRunning()):
+        if self.is_busy():
             self.error = "当前有任务正在运行。任务结束后可打开安装包。"
             self._render()
             return False
@@ -168,8 +183,8 @@ class UpdateController(QObject):
                 self.path = None
             self.update = result
             self.button.setText(f"有新版 {result.version}" if result else f"检查更新 · {__version__}")
-            if new_version and self.auto and not self.window.runner.busy:
-                self.window.statusBar().showMessage(f"BIAP {result.version} 已发布，可从左下角查看更新。", 10000)
+            if new_version and self.auto and not self.is_busy():
+                self.window.statusBar().showMessage(f"BIAP {result.version} 已发布，可点击「有新版」查看。", 10000)
         elif job == "download":
             if self.stopped.is_set():
                 self.error = "下载已取消。"

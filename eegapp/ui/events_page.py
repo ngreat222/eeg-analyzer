@@ -553,7 +553,8 @@ class EventsPage(BasePage):
             raw, table, opened = result
             pre = pj.has_continuous_result(p, r)
             try:
-                b = raw.plot(duration=20, n_channels=min(24, len(raw.ch_names)), block=False, show=True,
+                from .wave_browser import open_browser
+                b = open_browser("事件波形", raw.plot, duration=20, n_channels=min(24, len(raw.ch_names)),
                              theme=theme.BROWSER, highpass=None if pre else 0.5, lowpass=None if pre else 40,
                              title=f"{r.id}：选择事件名，拖动标记；关闭窗口后保存")
             except Exception as e:  # noqa: BLE001

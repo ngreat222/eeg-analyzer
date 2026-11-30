@@ -2,14 +2,15 @@
 from dataclasses import dataclass
 
 import numpy as np
-from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QThreadPool, Signal, Slot
+from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSettings, QSize, Qt, QThreadPool, Signal, Slot
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QButtonGroup, QComboBox, QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from ..core import project as pj, reading, single
 from ..theme import C
 from .channel_selection import ChannelPicker
 from .segment_editor import SegmentWaveform
+from .wave_scale import WaveScalePicker, WaveScalePreference
 from .widgets import btn, hbox, label
 
 
@@ -213,7 +214,7 @@ class RecordWaveform(QFrame):
     segment_review = Signal()
     window_changed = Signal(float, float, float)
 
-    def __init__(self):
+    def __init__(self, settings=None):
         super().__init__()
         self.setObjectName("Card")
         self.source = None
@@ -240,12 +241,10 @@ class RecordWaveform(QFrame):
         self.mode_buttons["浏览"].setChecked(True)
         lay.addLayout(header)
         self.channels = btn("显示通道", self.choose_channels)
-        self.gain = QComboBox()
-        self.gain.setAccessibleName("波形纵向量程")
-        for caption, value in (("自动量程", None), ("±50 µV", 50.), ("±150 µV", 150.),
-                               ("±300 µV", 300.), ("全幅", "full")):
-            self.gain.addItem(caption, value)
-        self.gain.currentIndexChanged.connect(self.rescale)
+        if settings is None:
+            settings = QSettings("EEGAnalyzer", "EEGAnalyzer")
+        self.gain = WaveScalePicker(WaveScalePreference(settings, self))
+        self.gain.preference.changed.connect(self.rescale)
         self.prev = btn("‹", lambda: self.load(self.start-8))
         self.next = btn("›", lambda: self.load(self.start+8))
         self.prev.setAccessibleName("前一屏波形")
@@ -359,17 +358,8 @@ class RecordWaveform(QFrame):
     def rescale(self):
         if self.plot.status or not self.plot.samples.size:
             return
-        centered = np.abs(self.plot.samples - np.asarray(self.plot.centers)[:,None])
-        finite = centered[np.isfinite(centered)]
-        peak = float(np.max(finite)) if finite.size else 1.
-        value = self.gain.currentData()
-        if value is None:
-            value = max(1., float(np.percentile(finite,98))) if finite.size else 1.
-        self.plot.amplitude = max(1.,peak) if value == "full" else value
-        self.plot.lines = None
-        self.plot.update()
-        clipped = " · 超量程处限幅显示" if self.plot.amplitude < peak else ""
-        self.info.setText(f"原始信号  ·  {self.plot.sf:g} Hz  ·  共享量程 ±{self.plot.amplitude:.1f} µV{clipped}")
+        self.plot.set_scale(self.gain.preference.amplitude())
+        self.info.setText(f"原始信号  ·  {self.plot.sf:g} Hz  ·  {self.plot.scale_caption()}")
 
     def choose_channels(self):
         if self.source and self.plot.status:

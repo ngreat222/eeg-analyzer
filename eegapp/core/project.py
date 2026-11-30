@@ -16,6 +16,7 @@ import os
 import re
 from collections import Counter
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 
 import mne
 import numpy as np
@@ -317,20 +318,27 @@ class Project:
         subj.n_trials = {k: int(len(epochs[k])) for k in epochs.event_id}
         self._cache[subj.name] = epochs
 
+    def epoch_header(self, name):
+        if name in self._cache:
+            return self._cache[name]
+        path = self.path(self.get(name).epochs_file)
+        stat = os.stat(path)
+        return _read_epoch_header(path, stat.st_mtime_ns, stat.st_size)
+
     def conditions(self):
         """所有已分段被试共有的条件。"""
         counts = self.condition_counts()
         if not counts:
             return []
-        exact = [{name for name in self.epochs(subject).event_id if name in counts[subject]}
+        exact = [{name for name in self.epoch_header(subject).event_id if name in counts[subject]}
                  for subject in counts]
         common = set.intersection(*exact)
-        return [name for name in self.epochs(next(iter(counts))).event_id if name in common]
+        return [name for name in self.epoch_header(next(iter(counts))).event_id if name in common]
 
     def condition_counts(self, scope=None):
         """按被试列出实际保留的试次数，包括 MNE 的层级事件选择器。"""
         subjects = [self.get(scope)] if scope and scope != "全组" else self.done_subjects()
-        return {s.name: retained_condition_counts(self.epochs(s.name)) for s in subjects}
+        return {s.name: retained_condition_counts(self.epoch_header(s.name)) for s in subjects}
 
     def condition_options(self, scope=None):
         """可选的条件：所有被试出现过的事件名，以及“文本/刺激出现”拆开后的“文本”“刺激出现”。
@@ -347,7 +355,7 @@ class Project:
         cols = ["条件"]
         done = self.done_subjects()
         if done:
-            md = self.epochs(scope if scope and scope != "全组" else done[0].name).metadata
+            md = self.epoch_header(scope if scope and scope != "全组" else done[0].name).metadata
             if md is not None:
                 cols += [c for c in md.columns if c != "条件" and md[c].nunique() >= 2]
         return cols
@@ -358,7 +366,7 @@ class Project:
         info = dict(n=len(self.subjects), done=len(done), sfreq=None, n_ch=None, conds=[],
                     n_rec=len(recs), rec_done=sum(r.status == REC_DONE for _, r in recs))
         if done:
-            ep = self.epochs(done[0].name)
+            ep = self.epoch_header(done[0].name)
             info.update(sfreq=ep.info["sfreq"], n_ch=len(mne.pick_types(ep.info, eeg=True)),
                         conds=self.conditions(), tmin=ep.tmin, tmax=ep.tmax)
         return info
@@ -398,12 +406,29 @@ def save_epochs(epochs, path):
         epochs.event_id = orig
 
 
-def read_epochs(path):
+def read_epochs(path, *, preload=True):
     from urllib.parse import unquote
-    ep = mne.read_epochs(path, preload=True, verbose=False)
+    ep = mne.read_epochs(path, preload=preload, verbose=False)
     if any("%" in k for k in ep.event_id):
         ep.event_id = {unquote(k): v for k, v in ep.event_id.items()}
     return ep
+
+
+@dataclass(frozen=True)
+class _EpochHeader:
+    events: np.ndarray
+    event_id: dict
+    metadata: object
+    info: mne.Info
+    tmin: float
+    tmax: float
+
+
+@lru_cache(maxsize=24)
+def _read_epoch_header(path, modified_ns, size):
+    """Keep menu metadata across visits without retaining the FIF reader or waveform."""
+    ep = read_epochs(path, preload=False)
+    return _EpochHeader(ep.events, ep.event_id, ep.metadata, ep.info, ep.tmin, ep.tmax)
 
 
 def _safe(text):
@@ -427,6 +452,15 @@ def add_raw_files(project, paths, subject=None, condition=""):
         s.status, s.epochs_file = STATUS_RAW, ""
         added.append(r)
     return added
+
+
+def add_sample_record(project, source, locations):
+    record = add_raw_files(project, [str(source)])[0]
+    subject, _ = project.get_rec(record.id)
+    subject.locs = str(locations)
+    subject.rename_from_locs = True
+    subject.note = record.note = "EEGLAB 连续脑电示例"
+    return record
 
 
 SKIP_DIR_NAMES = {"eeg", "脑电", "data", "数据", "raw", "原始数据"}

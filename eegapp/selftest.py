@@ -11,6 +11,17 @@ import time
 import traceback
 
 
+def _drag_wave_selection(browser, start, moves):
+    import pyqtgraph as pg
+    # Synthetic moves arrive in one event-loop tick. Deliver every point in this gesture.
+    previous = pg.getConfigOption("mouseRateLimit")
+    pg.setConfigOption("mouseRateLimit", 0)
+    try:
+        browser._fake_click(start, add_points=moves, kind="drag")
+    finally:
+        pg.setConfigOption("mouseRateLimit", previous)
+
+
 def check_credential_vault():
     import secrets
     from .core import credentials
@@ -240,7 +251,7 @@ def ica_graph_review(app, folder):
             channel = str(browser.mne.ch_names[browser.mne.picks[0]])
             click_channel(browser, 0)
             browser._fake_keypress("a")
-            browser._fake_click((.31, .65), add_points=[(.37, .65), (.42, .65)], kind="drag")
+            _drag_wave_selection(browser, (.31, .65), [(.37, .65), (.42, .65)])
             # A non-modal viewer still owns its original recording after a selection change.
             window.goto("预处理", other.id)
             close_wave(browser)
@@ -424,7 +435,7 @@ def event_wave_review(app, folder):
             browser = open_wave()
             assert browser.mne.annotation_mode
             browser.mne.fig_annotation._add_description("拖选")
-            browser._fake_click((.3, .65), add_points=[(.35, .65), (.41, .65)], kind="drag")
+            _drag_wave_selection(browser, (.3, .65), [(.35, .65), (.41, .65)])
             assert "拖选" in browser.mne.inst.annotations.description
             window.goto("事件", other.id)
             browser.close()
@@ -498,6 +509,7 @@ def run(out_path):
     # ---- 界面里每个可选项都实际跑一遍，防止“选项能选、运行时缺组件”
     def optional_packages():
         import importlib
+        compat.prepare_iem()
         need = ["picard", "sklearn", "mffpy", "pymatreader", "curryreader", "antio", "pymef", "h5py", "edfio",
                 "eeglabio", "pybv", "openpyxl", "xlrd", "pingouin", "neurora", "inverted_encoding", "mne_qt_browser"]
         missing = []

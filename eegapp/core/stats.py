@@ -1,7 +1,5 @@
 """第 2 章的统计方法，作用在 [被试, 时间] 或 [被试, 频率, 时间] 的组数据上。"""
 import numpy as np
-from mne.stats import fdr_correction, f_mway_rm
-from scipy.stats import f_oneway, ttest_1samp, ttest_ind, ttest_rel
 
 # 名称 → 适用的条件数
 TESTS_1 = ["单样本 t 检验（与 0 比较）", "置换检验（与 0 比较）",
@@ -49,6 +47,7 @@ def correct(p, method, alpha=0.05):
     if method == "Bonferroni":
         return np.minimum(p * p.size, 1.0)
     if method == "FDR":
+        from mne.stats import fdr_correction
         return fdr_correction(p, alpha=alpha)[1]
     return p
 
@@ -71,6 +70,8 @@ def run_time_test(conds, test, correction="不校正", alpha=0.05, n_iter=1000,
 
     返回 dict：sig（布尔或 ±1 数组，或两因素时 {效应名: 布尔数组}）、p（未校正 p）、p_corr、stat。
     """
+    from mne.stats import f_mway_rm
+    from scipy.stats import f_oneway, ttest_1samp, ttest_ind, ttest_rel
     k = len(conds)
     n_t = conds[0].shape[1]
     out = dict(test=test, correction=correction)
