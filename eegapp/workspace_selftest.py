@@ -414,17 +414,20 @@ def check_saved_controls(app, folder):
 def _scenario(records):
     source, target, other = records
     snapshot = yield _window("inspect")
-    pages = ("项目", "预处理", "批量预处理", "事件", "ERP", "时频", "解码", "RSA", "功能连接", "CNN", "批量分析", "报告")
-    assert set(snapshot["可打开页面"]) == set(pages)
-    for name in pages:
+    navigation_pages = ("项目", "预处理", "批量预处理", "事件", "解码", "RSA", "功能连接", "CNN", "批量分析", "报告")
+    analysis_cases = (("ERP", "First"), ("时频", "Repetition"))
+    expected_pages = set(navigation_pages) | {name for name, _ in analysis_cases}
+    assert set(snapshot["可打开页面"]) == expected_pages
+    for name in navigation_pages:
         snapshot = yield _window("open", name)
         assert snapshot["页面"] == name, snapshot
         if name == "事件":
             rows = next(c for c in snapshot["控件"] if c["操作"] == "select" and c.get("行"))
             snapshot = yield _window("select", rows["id"], items=["1"])
             assert any(c["名称"] == rows["名称"] and c["当前值"] == [1] for c in snapshot["控件"])
-    for name, selected in (("ERP", "First"), ("时频", "Repetition")):
+    for name, selected in analysis_cases:
         snapshot = yield _window("open", name, value="数据")
+        assert snapshot["页面"] == name, snapshot
 
         def conditions(view):
             return next(c for c in view["控件"] if set(c.get("选项", [])) == {"First", "Repetition"})
