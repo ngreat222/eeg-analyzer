@@ -414,7 +414,7 @@ def check_saved_controls(app, folder):
 def _scenario(records):
     source, target, other = records
     snapshot = yield _window("inspect")
-    pages = ("项目", "预处理", "批量预处理", "事件", "ERP", "时频", "解码", "RSA", "CNN", "批量分析", "报告")
+    pages = ("项目", "预处理", "批量预处理", "事件", "ERP", "时频", "解码", "RSA", "功能连接", "CNN", "批量分析", "报告")
     assert set(snapshot["可打开页面"]) == set(pages)
     for name in pages:
         snapshot = yield _window("open", name)
