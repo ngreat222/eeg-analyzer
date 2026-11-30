@@ -485,8 +485,41 @@ def run(out_path):
         p.pipeline = pj.Pipeline(notch=60, tmin=-1, tmax=2, bl0=-0.5, bl1=0, reject_uv=200, ica_n="15")
         ep = pj.run_pipeline(p, s, log=quiet)
         p.save()
+        st["real_sample"] = (p, s.name)
         return f"{len(ep)} epochs, ICA 去除 {r.ica_exclude}"
     check("原始数据预处理（读取、电极、滤波、ICA、分段）", raw_pipeline)
+
+    def brain_network():
+        from datetime import datetime
+        from pathlib import Path
+        import numpy as np
+        from .core.connectivity import functional_connectivity
+        from .ui.network_3d import Network3DView
+        from .ui.report_page import export_report
+
+        project, subject = st["real_sample"]
+        condition = next(iter(project.condition_counts(subject)[subject]))
+        result = functional_connectivity(project, subject, [condition], log=quiet)
+        names = result.arrays["channel_names"]
+        assert len(names) >= 2 and len(result.table[1]) == len(names) * (len(names) - 1) // 2
+        assert np.isfinite(result.arrays["connectivity"]).all()
+        folder = Path(tmp) / "network-export"
+        report = Path(export_report(folder, project.name, [(datetime.now(), result)]))
+        assert report.is_file() and any((folder / "数据").glob("*.npz"))
+        view = Network3DView(result)
+        try:
+            view.top_view()
+            view.transparency.setValue(50)
+            view.canvas.draw()
+            assert view.ax.elev == 90 and view.percent.text() == "50%"
+            for suffix in ("png", "svg", "pdf"):
+                path = folder / f"network.{suffix}"
+                view.figure.savefig(path, dpi=100, transparent=(suffix == "png"))
+                assert path.stat().st_size > 1024
+        finally:
+            view.close()
+        return f"{len(names)} 个电极，{len(result.table[1])} 个连接，已渲染三维脑并导出 PNG、SVG、PDF 和报告"
+    check("三维脑功能连接与图谱导出", brain_network)
     check("ICA 地形图与波形人工标记写回", lambda: ica_graph_review(app, tmp))
     check("事件波形标记保存与重开", lambda: event_wave_review(app, tmp))
 

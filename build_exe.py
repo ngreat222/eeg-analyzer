@@ -41,7 +41,8 @@ COLLECT_ALL = ["mne", "mne_qt_browser", "qtawesome", "neurora", "inverted_encodi
 HIDDEN = ["sklearn.svm", "sklearn.model_selection", "sklearn.decomposition", "sklearn.preprocessing",
           "sklearn.utils._typedefs", "sklearn.neighbors._partition_nodes", "scipy.io.matlab",
           "scipy.special.cython_special", "h5py", "skimage.measure", "pingouin", "qtpy",
-          "matplotlib.backends.backend_qtagg", "matplotlib.backends.backend_agg"]
+          "matplotlib.backends.backend_qtagg", "matplotlib.backends.backend_agg",
+          "matplotlib.backends.backend_pdf", "matplotlib.backends.backend_svg"]
 
 
 def _app_running():

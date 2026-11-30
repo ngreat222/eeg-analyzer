@@ -462,8 +462,8 @@ def tools_schema(with_ica=False, project=False, desktop=False, workflow=False, w
         ])
     if workflow:
         specs.extend([
-            ("run_single_step", "只运行一个步骤，使用当前设置，在结果出现时结束。连续记录可做通道、陷波、高低通、重采样、坏道插值、重参考、ICA、预处理、分段；已有分段可做 ERP、时频、解码、RSA。也可仅导出当前报告。", {"step":"string"}),
-            ("run_record_workflow", "用户要求实际执行当前记录从预处理到导出时，立即启动可见工作流。analysis 为用户指定的 ERP、时频、解码、RSA；未指定则传空字符串由用户选择。", {"analysis":"string"}),
+            ("run_single_step", "只运行一个步骤，使用当前设置，在结果出现时结束。连续记录可做通道、陷波、高低通、重采样、坏道插值、重参考、ICA、预处理、分段。已有分段可做 ERP、时频、解码、RSA、功能连接。也可仅导出当前报告。", {"step":"string"}),
+            ("run_record_workflow", "用户要求实际执行当前记录从预处理到导出时，立即启动可见工作流。analysis 为用户指定的 ERP、时频、解码、RSA、功能连接，未指定则传空字符串由用户选择。", {"analysis":"string"}),
             ("continue_record_workflow", "执行工作流的下一步，等待实际结果。", {}),
             ("view_workflow_figure", "视觉模型可读取上一步生成的指定结果图；target 填工具实际返回的图表标题。", {"target":"string"}),
             ("stop_record_workflow", "停止继续计算，说明具体原因。", {"reason":"string"})])
@@ -536,7 +536,7 @@ _STEP_NAMES = {
     "重参考":r"重参考|重新参考|平均参考", "ICA":r"(?<![A-Za-z])ICA(?![A-Za-z])|独立成分分析",
     "预处理":r"预处理", "分段":r"分段|切段|epoching",
     "ERP":r"ERP|事件相关电位", "时频":r"时频", "解码":r"解码|反向编码|IEM",
-    "RSA":r"RSA|表征相似性", "报告导出":r"导出.*报告|报告.*导出",
+    "RSA":r"RSA|表征相似性", "功能连接":r"功能连接|电极连接|网络图谱", "报告导出":r"导出.*报告|报告.*导出",
 }
 
 
@@ -565,7 +565,7 @@ def requested_single_step(question, refs=()):
 def requested_record_run(question):
     if re.search(r"怎么|如何|能否|能不能|会不会|先别|先不|别动|不要运行|不要执行|不想|只想|只问|请解释|介绍|[?？]", question):
         return False
-    if re.search(r"只(?:用|要|需|做|跑|运行|执行)|单独|仅(?:用|做|跑|运行)|(?:已有|已保存|现有|已经)(?:的)?分段|从(?:分段|ERP|时频|解码|RSA)(?:开始|做到|到)|(?:不要|不(?:用|必)?|跳过|无需)(?:再|重新)?预处理", question, re.I):
+    if re.search(r"只(?:用|要|需|做|跑|运行|执行)|单独|仅(?:用|做|跑|运行)|(?:已有|已保存|现有|已经)(?:的)?分段|从(?:分段|ERP|时频|解码|RSA|功能连接)(?:开始|做到|到)|(?:不要|不(?:用|必)?|跳过|无需)(?:再|重新)?预处理", question, re.I):
         return False
     if requested_single_step(question) or re.search(r"(?:别|不要|不用|不必|无需|不|暂不|跳过)(?:再|自动)?(?:导出|输出报告)", question):
         return False
@@ -574,7 +574,8 @@ def requested_record_run(question):
 
 def requested_analysis(question):
     names = {name for name, pattern in (("ERP", r"ERP|事件相关电位"), ("时频", r"时频"),
-             ("RSA", r"RSA|表征相似性"), ("解码", r"解码|IEM")) if re.search(pattern, question, re.I)}
+             ("RSA", r"RSA|表征相似性"), ("解码", r"解码|IEM"),
+             ("功能连接", _STEP_NAMES["功能连接"])) if re.search(pattern, question, re.I)}
     return next(iter(names)) if len(names) == 1 else ""
 
 
@@ -660,7 +661,7 @@ def workflow_decision_body(model, question, specs, last, decisions, flow):
         if name == "edit_step":
             fields.update({k:{"type":"string"} for k in ("target","field","value","reason")})
         elif name == "run_record_workflow":
-            fields["analysis"] = {"type":"string", "enum":["","ERP","时频","解码","RSA"]}
+            fields["analysis"] = {"type":"string", "enum":["","ERP","时频","解码","RSA","功能连接"]}
         elif name in ("view_workflow_figure","stop_record_workflow"):
             fields.update(spec["parameters"]["properties"])
         elif name != "continue_record_workflow":
@@ -668,7 +669,7 @@ def workflow_decision_body(model, question, specs, last, decisions, flow):
         branches.append({"type":"object", "properties":fields, "required":list(fields), "additionalProperties":False})
     schema = {"oneOf":branches} if len(branches) > 1 else branches[0]
     guide = ("你负责脑电工作台的下一步操作，每次只选择一个允许的动作。"
-             "run_record_workflow 打开当前记录，analysis 填用户明确指定的 ERP、时频、解码、RSA 或空字符串。"
+             "run_record_workflow 打开当前记录，analysis 填用户明确指定的 ERP、时频、解码、RSA、功能连接或空字符串。"
              "用户要求更改参数时，edit_step 的 target 和 field 必须逐字匹配流程中的步骤名和参数名，"
              "value 填建议值（数字、布尔或文本）。用户已决定的修改不可再次提出。"
              "有下一步且没有需要修改的参数就选择 continue_record_workflow。发生无法修复的错误选 stop_record_workflow。"

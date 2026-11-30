@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtCore import QPoint, QSettings, Qt
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QToolBar
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QTabWidget, QToolBar
 
 from eegapp import compat
 from eegapp.core import project as pj
@@ -49,6 +49,89 @@ class GuidedWorkspaceTests(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(self.window.runner.busy, "分析超时")
         self.error_dialog.assert_not_called()
+
+    def test_network_sidebar_scope_settings_and_report(self):
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtTest import QTest
+
+        project = pj.make_demo_project(str(self.folder / "networks"), n_subs=2, n_per_cond=4, sfreq=100)
+        window = self.window
+        window.set_project(project, quiet=True)
+        window.open_analysis("ERP", subject=project.subjects[-1].name)
+        self.click(window.area_buttons["network"])
+        self.click(window.nav_btns["功能连接"])
+        page = window.pages["功能连接"]
+        self.assertIs(window.stack.currentWidget(), page)
+        self.assertEqual(window.area, "network")
+        self.assertEqual(page.scope.currentData(), project.subjects[-1].name)
+        self.assertEqual(page.max_edges.value(), 60)
+        self.assertTrue(page.run_btn.isEnabled())
+        page.ch.setText("Fz")
+        self.assertFalse(page.run_btn.isEnabled())
+        page.ch.clear()
+        page.max_edges.setValue(5)
+        self.assertTrue(page.run_btn.isEnabled())
+        self.click(page.run_btn)
+        self.wait_for_job()
+        self.assertTrue(page.export_result.isVisibleTo(window))
+        self.assertTrue(window.reports[-1][1].figures)
+        self.assertTrue(window.reports[-1][1].table)
+        tabs = page.view.widget().findChild(QTabWidget)
+        self.assertEqual(tabs.tabText(tabs.currentIndex()), "交互三维图")
+        self.assertIs(tabs.flat_view.widget(), tabs.flat_view.empty)
+        window.resize(1050, 700)
+        self.app.processEvents()
+        scene = tabs.currentWidget()
+        self.assertGreater(scene.canvas.width(), 400)
+        self.assertGreater(scene.canvas.height(), 200)
+        scene.canvas.draw()
+        bounds = scene.ax.bbox
+        scale = scene.canvas.device_pixel_ratio
+        center = QPoint(round((bounds.x0 + bounds.x1) / (2 * scale)),
+                        round(scene.canvas.height() - (bounds.y0 + bounds.y1) / (2 * scale)))
+        camera_before = (scene.ax.azim, scene.ax.elev, scene.ax.roll)
+        moved = center + QPoint(45, 20)
+        QTest.mousePress(scene.canvas, Qt.LeftButton, Qt.NoModifier, center)
+        QTest.mouseMove(scene.canvas, moved)
+        QTest.mouseRelease(scene.canvas, Qt.LeftButton, Qt.NoModifier, moved)
+        self.app.processEvents()
+        rotated_camera = (scene.ax.azim, scene.ax.elev, scene.ax.roll)
+        self.assertNotEqual(rotated_camera, camera_before)
+        initial_zoom = scene.zoom
+        wheel = QWheelEvent(QPointF(center), QPointF(scene.canvas.mapToGlobal(center)),
+                            QPoint(), QPoint(0, 120), Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False)
+        QApplication.sendEvent(scene.canvas, wheel)
+        self.assertGreater(scene.zoom, initial_zoom)
+        zoom_after_wheel = scene.zoom
+        scene.condition.setCurrentIndex(1)
+        self.assertEqual((scene.ax.azim, scene.ax.elev, scene.ax.roll), rotated_camera)
+        self.assertEqual(scene.zoom, zoom_after_wheel)
+        self.click(scene.top)
+        with patch.object(QFileDialog, "getExistingDirectory", return_value=str(self.folder)), \
+                patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            self.click(page.export_result)
+            self.wait_for_job()
+        report = window.pages["报告"].refresh_last_export()
+        self.assertTrue(report.is_file())
+        self.assertTrue(list((report.parent / "数据").glob("*.npz")))
+        self.assertIs(window.stack.currentWidget(), page)
+        self.assertIs(tabs.currentWidget(), scene)
+        self.assertEqual(scene.condition.currentIndex(), 1)
+        self.assertEqual(scene.ax.elev, 90)
+        tabs.setCurrentIndex(1)
+        self.assertIsNot(tabs.flat_view.widget(), tabs.flat_view.empty)
+        saved = pj.Project.load(project.folder)
+        self.assertEqual(saved.assistant_data["analysis"]["功能连接"]["max_edges"], 5)
+        window.goto("报告")
+        window.open_analysis()
+        self.assertIs(window.stack.currentWidget(), page)
+        self.assertTrue(page.export_result.isVisibleTo(window))
+        self.assertIs(page.view.widget().findChild(QTabWidget), tabs)
+        self.assertEqual(tabs.currentIndex(), 1)
+        page.max_edges.setValue(4)
+        self.assertFalse(page.export_result.isVisibleTo(window))
+        self.assertIs(page.view.widget(), page.view.empty)
 
     def test_sidebar_opens_each_method_for_one_participant(self):
         study = pj.make_demo_project(str(self.folder / "epoched"), n_subs=1, n_per_cond=16, sfreq=100)

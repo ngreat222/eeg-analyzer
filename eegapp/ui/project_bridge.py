@@ -35,13 +35,14 @@ ANALYSIS = {
             "并行线程":"jobs", **STAT_FIELDS},
     "RSA": {"时间窗采样点":"win", "步长采样点":"step", "模型RDM":"kind", "模型文件":"mfile",
             "RDM距离":"dist", **STAT_FIELDS},
+    "功能连接": {"通道":"ch", "图中最多连线数":"max_edges"},
 }
 # Previously exposed parameters used their display labels on disk. All other controls
 # already have values in 2.5.5 projects under their widget attribute names.
 _LABEL_KEYS = {"ERP":{"通道", "指标起点秒", "指标终点秒"},
                "时频":{"通道", "最低频率Hz", "最高频率Hz", "频率步长Hz"},
                "解码":{"平均试次数", "时间窗采样点", "步长采样点", "折数"},
-               "RSA":{"时间窗采样点", "步长采样点"}}
+               "RSA":{"时间窗采样点", "步长采样点"}, "功能连接":set()}
 
 
 def analysis_key(step, field):
@@ -177,7 +178,7 @@ def steps(host, *, record_analysis=None):
         if not scoped.epochs_file or len(scoped.recordings) != 1 or scoped.name != owner.name:
             raise ValueError("尚无这条记录的独立分段结果，请先完成分段再选择条件。")
         step = next(s for s in result if s["name"] == analysis)
-        if analysis in ("时频", "ERP"):
+        if analysis in ("时频", "ERP", "功能连接"):
             counts = project.condition_counts(scoped.name)
             page = host.pages[analysis]
             options, selected = page.condition_menu(counts, scoped.name, rid)
@@ -191,7 +192,7 @@ def steps(host, *, record_analysis=None):
                 if preferred not in methods:
                     preferred = next((t for t in methods if t.startswith("cluster")), methods[min(1, len(methods)-1)])
                 step["params"]["统计方法"] = preferred
-            else:
+            elif analysis == "时频":
                 available = selected and all(counts[scoped.name][c] >= 2 for c in selected)
                 preferred = page._preferences().get("do_stat", page._defaults["do_stat"])
                 step["params"]["cluster置换检验"] = bool(available and preferred)
@@ -332,7 +333,7 @@ def apply_selected(host, proposals, transient, *, record_analysis=None):
         for label,value in step["params"].items():
             if value == old[name][label] and (name, label) not in requested:
                 continue
-            if label == "条件" and name in ("时频", "ERP"):
+            if label == "条件" and name in ("时频", "ERP", "功能连接"):
                 choices = step["choices"][label]
                 if (not isinstance(value, list) or not value or not all(isinstance(v, str) and v in choices for v in value)
                         or len(set(value)) != len(value) or (name == "时频" and len(value) > 2)):

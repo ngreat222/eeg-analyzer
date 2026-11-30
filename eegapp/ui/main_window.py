@@ -12,7 +12,7 @@ from .. import APP_NAME, __version__
 from ..core import project as pj
 from .. import theme
 from ..theme import C
-from .analysis_pages import DecodePage, ERPPage, RSAPage, TFRPage
+from .analysis_pages import ConnectivityPage, DecodePage, ERPPage, RSAPage, TFRPage
 from .batch_analysis import BatchAnalysisPage
 from .batch_preprocess import BatchPreprocessPage
 from .cnn_page import CNNPage
@@ -35,10 +35,13 @@ NAV = [("项目", "mdi6.folder-multiple-outline", ProjectPage),
        ("解码", "mdi6.brain", DecodePage),
        ("RSA", "mdi6.dots-grid", RSAPage),
        ("批量分析", "mdi6.playlist-play", BatchAnalysisPage),
+       ("功能连接", "mdi6.graph-outline", ConnectivityPage),
        ("CNN", "mdi6.brain", CNNPage),
        ("报告", "mdi6.file-chart-outline", ReportPage)]
 NAV_TEXT = {"项目":"项目与数据", "预处理":"处理当前记录", "事件":"事件与分段", "ERP":"事件相关电位（ERP）", "时频":"时频与频谱", "RSA":"表征相似性（RSA）", "报告":"结果与导出", "逐时间点解码":"逐时间点分类", "跨时间泛化":"跨时间泛化", "反向编码模型 IEM":"反向编码（IEM）"}
-AREA_TITLES = {"prepare": "数据预处理区", "analysis": "数据分析区", "ai": "人工智能算法区"}
+AREA_TITLES = {"prepare": "数据预处理区", "analysis": "数据分析区",
+               "network": "功能连接与网络图谱区", "ai": "人工智能算法区"}
+NAV_TEXT["功能连接"] = "电极连接图谱"
 NAV_TEXT.update({"批量预处理":"批量预处理", "批量分析":"批量分析", "CNN":"卷积神经网络（CNN）"})
 PREP_PAGES = ("项目", "预处理", "批量预处理", "事件")
 ANALYSIS_METHODS = ("ERP", "时频", "RSA", *DecodePage.METHODS)
@@ -278,6 +281,7 @@ class MainWindow(QMainWindow):
         self.area_buttons, self.area_links = {}, {}
         areas = (("prepare", PREP_PAGES),
                  ("analysis", (*ANALYSIS_METHODS, "批量分析", "报告")),
+                 ("network", ("功能连接",)),
                  ("ai", ("CNN",)))
         lay.addSpacing(8)
         for key, children in areas:
@@ -331,6 +335,8 @@ class MainWindow(QMainWindow):
         return b
 
     def work_zone(self):
+        if self.stack.currentWidget() is self.pages["功能连接"]:
+            return "network"
         if self.stack.currentWidget() is self.pages["CNN"]:
             return "ai"
         return "prepare" if self.stack.currentWidget() in (self.pages[k] for k in PREP_PAGES) else "analysis"
@@ -370,7 +376,7 @@ class MainWindow(QMainWindow):
             self.show_work()
             self.show_area(self.work_zone())
             return
-        if name in ANALYSIS_METHODS or name == "CNN":
+        if name in ANALYSIS_METHODS or name in ("CNN", "功能连接"):
             self.open_analysis(name)
             return
         self.show_work()
@@ -425,12 +431,10 @@ class MainWindow(QMainWindow):
                 rows = current._selected()
                 if len(rows) == 1 and rows[0][1]:
                     subject = rows[0][1].id
-        if name in ANALYSIS_METHODS:
+        if name in ANALYSIS_METHODS or name in ("CNN", "功能连接"):
             self.last_method = name
         elif name == "解码":
             self.last_method = page.method.currentText()
-        elif name == "CNN":
-            self.last_method = "CNN"
         self.stack.setCurrentWidget(page)
         self.show_area(self.work_zone())
         if subject is not None and hasattr(page, "on_show"):

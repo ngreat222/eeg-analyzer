@@ -1,4 +1,4 @@
-"""ERP、时频、解码、RSA 四个分析页。每页都可以选全组或单个被试，统计检验在设置里一起选。"""
+"""面向当前记录、单个被试或全组的脑电分析页面。"""
 import json
 import os
 from copy import copy, deepcopy
@@ -12,6 +12,7 @@ from ..core.single import parse_floats, channel_tokens, format_channels
 from .base import BasePage, label_values, refresh_scope, scope_combo
 from .channel_selection import ChannelPicker, channel_field
 from .common import combo, fspin, ispin, line, log
+from .network_results import NetworkResultView
 from .widgets import CheckList, EmptyState, ResultView, btn, checkbox, hbox, label
 
 
@@ -24,6 +25,7 @@ def _pair(a, b):
 
 class _AnalysisPage(BasePage):
     record_scope = None
+    result_view_type = ResultView
 
     @property
     def project(self):
@@ -100,7 +102,7 @@ class _AnalysisPage(BasePage):
         self.context_row.insertWidget(0, label("分析范围", "Sub"))
         self.context_row.insertWidget(1, self.scope, 1)
         self.prompt_button = btn("", self._choose_input)
-        self.view = ResultView(EmptyState(self.icon_name, self.empty_title, self.empty_body, [self.prompt_button]))
+        self.view = self.result_view_type(EmptyState(self.icon_name, self.empty_title, self.empty_body, [self.prompt_button]))
         self.body.addWidget(self.view, 1)
         self.export_result = btn("导出本次结果", self._export_result, None, "mdi6.file-export-outline")
         self.export_result.hide()
@@ -304,6 +306,7 @@ class _AnalysisPage(BasePage):
 
 class _ConditionPage(_AnalysisPage):
     max_conditions = None
+    all_channels_by_default = False
 
     def select_channels(self):
         import mne
@@ -313,9 +316,10 @@ class _ConditionPage(_AnalysisPage):
         before = self.ch.text()
         def read():
             subjects = analysis._subjects(project, scope, conditions, log=log)
-            groups = [[epochs.ch_names[i] for i in mne.pick_types(epochs.info, eeg=True)] for _, epochs in subjects]
-            shared = set.intersection(*(set(group) for group in groups))
-            return groups[0], [name for name in groups[0] if name in shared]
+            groups = [[epochs.ch_names[i] for i in mne.pick_types(epochs.info, meg=False, eeg=True)]
+                      for _, epochs in subjects]
+            shared = set.intersection(*({name.casefold() for name in group} for group in groups))
+            return groups[0], [name for name in groups[0] if name.casefold() in shared]
         def show(result):
             def current():
                 return (self.ctx.stack.currentWidget() is self and self.project is project and
@@ -330,13 +334,21 @@ class _ConditionPage(_AnalysisPage):
                     name = first[int(name)-1]
                 if name.casefold() in exact:
                     selected.append(exact[name.casefold()])
-            description = self.scope.currentText() + " · 勾选参与平均的 EEG 通道。"
+            if self.all_channels_by_default:
+                if not before.strip():
+                    selected = shared
+                description = self.scope.currentText() + " · 选择要计算连接的 EEG 通道，至少选两个。"
+                hint = "通道栏留空时，使用全部可用 EEG 通道。"
+            else:
+                description = self.scope.currentText() + " · 勾选参与平均的 EEG 通道。"
+                hint = "留空将由分析程序自动选择一个通道。"
             if scope == GROUP:
                 description += "这里只显示参与分析的被试共有的通道。"
-            description += "留空将由分析程序自动选择一个通道。"
-            dialog = ChannelPicker(self, "选择分析通道", description, shared, ["eeg"] * len(shared), selected)
+            dialog = ChannelPicker(self, "选择分析通道", description + hint, shared, ["eeg"] * len(shared), selected)
             if dialog.exec() and current():
-                self.ch.setText(format_channels(dialog.selected_names()))
+                chosen = dialog.selected_names()
+                use_default = self.all_channels_by_default and chosen == shared
+                self.ch.setText("" if use_default else format_channels(chosen))
         return self.ctx.runner.run("读取分析范围内的 EEG 通道", read, show)
 
     def _add_condition_picker(self, section, caption, height):
@@ -406,6 +418,9 @@ class _ConditionPage(_AnalysisPage):
         selected = self.conds.checked()
         return [row for row in self._condition_counts.values() if all(c in row for c in selected)] if selected else []
 
+    def _channel_problem(self):
+        return ""
+
     def _selection_changed(self):
         n = len(self.conds.checked())
         count = f"已选 {n} 个条件" if self.max_conditions is None else f"已选 {n} 个条件，最多 {self.max_conditions} 个"
@@ -418,7 +433,7 @@ class _ConditionPage(_AnalysisPage):
         elif not self._participating_rows():
             reason = "没有被试同时保留这些条件，请调整范围或勾选项。"
         else:
-            reason = ""
+            reason = self._channel_problem()
         self.selection_status.setText(f"{count}。{reason}" if reason else count)
         self.run_btn.setEnabled(not reason)
         self.run_btn.setToolTip(reason)
@@ -431,6 +446,49 @@ class _ConditionPage(_AnalysisPage):
         if rows and all(rows[0][c] >= 2 for c in self.conds.checked()):
             return "trial"
         return None
+
+
+class ConnectivityPage(_ConditionPage):
+    page_key = "功能连接"
+    all_channels_by_default = True
+    result_view_type = NetworkResultView
+    title = "电极连接图谱"
+    subtitle = "在标准大脑上比较不同实验条件下的头皮电极连接。"
+    icon_name = "mdi6.graph-outline"
+    empty_title = "绘制电极之间的连接"
+    empty_body = "选择分段和条件后绘图。可以旋转大脑、调节脑表面的透明度，或导出各条件的平面图和连接矩阵。"
+
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        section = self.section("绘图设置")
+        self._add_condition_picker(section, "实验条件", 120)
+        self.ch = channel_field(section, "EEG 通道", line("", "全部可用 EEG 通道"),
+                                "选择通道…", self.select_channels)
+        self.max_edges = section.row("图中最多连线数", ispin(60, 1, 65536))
+        self.max_edges.setAccessibleName("图中最多连线数")
+        section.widget(label("图中优先显示连接强度最高的电极对。调整连线数只改变绘图，完整矩阵仍可导出。",
+                             "Sub", wrap=True))
+        self.end_side()
+        self.run_btn = btn("绘制连接图", self.go, "primary", "mdi6.play")
+        self.action_row(self.export_result, self.run_btn)
+        self.scope.currentIndexChanged.connect(self._fill_conds)
+        self.ch.textChanged.connect(self._selection_changed)
+
+    def _channel_problem(self):
+        channels = {name.casefold() for name, _ in channel_tokens(self.ch.text())}
+        if self.ch.text().strip() and len(channels) < 2:
+            return "请至少选两个 EEG 通道，或清空通道栏以使用全部可用通道。"
+        return ""
+
+    def go(self):
+        if not self.need_project() or not self.run_btn.isEnabled():
+            return
+        from ..core.connectivity import functional_connectivity
+        project = self.project
+        settings = dict(scope=self.scope.currentData(), conditions=self.conds.checked(),
+                        channels=self.ch.text().strip(), max_edges=self.max_edges.value())
+        return self.run_analysis("功能连接", project, settings,
+                                 lambda: functional_connectivity(project, log=log, **settings))
 
 
 # ====================================================================== ERP
