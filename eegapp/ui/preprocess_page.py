@@ -1328,6 +1328,15 @@ class PreprocessPage(BasePage):
                 raw, hint, _ = self._load(s, r, pipe, with_figs=False)
             ica, raw_ica = pj.fit_ica(raw, pipe, log=log)
             sug = pj.auto_exclude(ica, raw, pipe, log=log)
+            return raw, ica, raw_ica, sug, hint
+
+        def done(out):
+            cur = self._current()
+            if (self.project is not fit_project or not cur or self._signature(*cur) != sig
+                    or self.fit_controls() != fit_settings):
+                log("拟合期间记录或设置已变化，请重新拟合。")
+                return
+            raw, ica, raw_ica, sug, hint = out
             res = analysis.Result("预处理", f"{r.id} · ICA 成分")
             try:
                 # MNE's own title-click handler edits the object that made the figure.
@@ -1346,15 +1355,7 @@ class PreprocessPage(BasePage):
                            ("自动建议", ", ".join(map(str, sug)) or "未识别到", "与眼电或前额电极相关的成分")]
             res.notes = ["点击头皮图或成分编号即可标记排除，再点一次可撤销。标记保存在这条记录中，重新处理后写入连续脑电。"
                          "需要对照时间变化时，可从「更多操作」打开成分波形，关闭波形窗口时保存。"]
-            return raw, ica, raw_ica, sug, res, hint
-
-        def done(out):
-            cur = self._current()
-            if (self.project is not fit_project or not cur or self._signature(*cur) != sig
-                    or self.fit_controls() != fit_settings):
-                log("拟合期间记录或设置已变化，请重新拟合。")
-                return
-            self.raw, self.ica, self.raw_ica, sug, res, hint = out
+            self.raw, self.ica, self.raw_ica = raw, ica, raw_ica
             self._raw_from_single_fit = step_source is not None
             self._fit_step_input = input_key
             if hint is not None:

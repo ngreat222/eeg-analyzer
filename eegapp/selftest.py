@@ -461,15 +461,27 @@ def event_wave_review(app, folder):
 
 
 def run(out_path):
+    import faulthandler
+    with open(out_path, "w", encoding="utf-8", buffering=1) as report:
+        faulthandler.enable(report, all_threads=True)
+        try:
+            return _run_checks(report)
+        finally:
+            faulthandler.disable()
+
+
+def _run_checks(report):
     lines = []
 
     def check(name, fn):
+        print(f"正在检查 {name}", file=report, flush=True)
         t0 = time.time()
         try:
             info = fn()
             lines.append(f"OK   {name} ({time.time() - t0:.1f}s) {info or ''}")
         except Exception:  # noqa: BLE001
             lines.append(f"FAIL {name}\n{traceback.format_exc()}")
+        print(lines[-1], file=report, flush=True)
 
     from . import compat
     compat.setup()
@@ -500,6 +512,8 @@ def run(out_path):
         from datetime import datetime
         from pathlib import Path
         import numpy as np
+        from PySide6.QtCore import QCoreApplication, QEvent
+        from shiboken6 import isValid
         from .core.connectivity import functional_connectivity
         from .ui.network_3d import Network3DView
         from .ui.report_page import export_report
@@ -524,7 +538,11 @@ def run(out_path):
                 view.figure.savefig(path, dpi=100, transparent=(suffix == "png"))
                 assert path.stat().st_size > 1024
         finally:
+            canvas = view.canvas
             view.close()
+            view.deleteLater()
+            QCoreApplication.sendPostedEvents(view, QEvent.DeferredDelete)
+            assert not isValid(view) and not isValid(canvas), "三维窗口或画布仍在使用"
         return f"{len(names)} 个电极，{len(result.table[1])} 个连接，已渲染三维脑并导出 PNG、SVG、PDF 和报告"
     check("三维脑功能连接与图谱导出", brain_network)
     check("ICA 地形图与波形人工标记写回", lambda: ica_graph_review(app, tmp))
@@ -829,8 +847,9 @@ def run(out_path):
     check("AI 操作工作窗口与事件预览（模拟模型回复）", lambda: workspace_selftest.run(app, tmp))
 
     ok = all(line.startswith("OK") for line in lines)
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + f"\n\n{'全部通过' if ok else '有失败项'}\n")
+    report.seek(0)
+    report.truncate()
+    report.write("\n".join(lines) + f"\n\n{'全部通过' if ok else '有失败项'}\n")
     shutil.rmtree(tmp, ignore_errors=True)
     app.quit()
     return 0 if ok else 1
