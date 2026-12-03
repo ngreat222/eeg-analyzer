@@ -676,7 +676,7 @@ def check_form_edits(app, folder):
 def _file_choices(app, window, work, folder):
     from types import SimpleNamespace
     from PySide6.QtCore import QTimer, Qt
-    from PySide6.QtWidgets import QFileDialog, QPushButton
+    from PySide6.QtWidgets import QFileDialog, QLineEdit, QPushButton
     from matplotlib.figure import Figure
     from .ui.widgets import FigureCard
 
@@ -701,12 +701,14 @@ def _file_choices(app, window, work, folder):
 
     def choose(button, paths, direction, refuse=False):
         ends, problems = [], []
+        stage = button
         def find(snapshot, label):
             return next(c for c in snapshot["控件"] if c["名称"] == label)
         class Reply:
             def __init__(self, callback):
                 self.callback = callback
             def put(self, result):
+                timer.stop()
                 def next_action():
                     try:
                         if isinstance(result, Exception):
@@ -718,9 +720,15 @@ def _file_choices(app, window, work, folder):
                             app.activeModalWidget().reject()
                 QTimer.singleShot(0, next_action)
         def send(snapshot, label, reply, **args):
+            nonlocal stage
+            stage = label
+            timer.start()
             c = find(snapshot, label)
             work.perform(dict(action=c["操作"], target=c["id"], **args), Reply(reply))
         def opened(result):
+            dialog = app.activeModalWidget()
+            assert isinstance(dialog, QFileDialog) and work.surface() is dialog
+            assert dialog.findChild(QLineEdit, "fileNameEdit").isVisibleTo(dialog)
             shot = result["窗口"]
             assert shot["操作方向"] == direction and len(shot["控件"]) == 3
             try:
@@ -735,6 +743,7 @@ def _file_choices(app, window, work, folder):
                 assert refuse and output.read_bytes() == b"existing"
                 send(work.snapshot(), "采用路径", ends.append)
             else:
+                assert result.get("文件选择", {}).get("路径") == list(map(str, paths)), result
                 ends.append(result)
 
         refusals = [False] if refuse else []
@@ -747,17 +756,18 @@ def _file_choices(app, window, work, folder):
 
         timer = QTimer()
         timer.setSingleShot(True)
+        timer.setInterval(12000)
         def timeout():
-            problems.append(AssertionError("文件操作未正常回包"))
-            if app.activeModalWidget():
-                app.activeModalWidget().reject()
+            dialog = app.activeModalWidget()
+            visible = f"{type(dialog).__name__} · {dialog.windowTitle()}" if dialog else "工作页"
+            problems.append(AssertionError(f"{button} · {stage} 未返回结果；当前窗口 {visible}"))
+            if dialog:
+                dialog.reject()
         timer.timeout.connect(timeout)
-        timer.start(12000)
         try:
             with patch.object(work, "approve", side_effect=approve):
                 send(work.snapshot(), button, opened)
-                deadline = time.monotonic() + 3
-                while not ends and not problems and time.monotonic() < deadline:
+                while not ends and not problems:
                     app.processEvents()
                     time.sleep(.01)
         finally:

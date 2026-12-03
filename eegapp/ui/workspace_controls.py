@@ -89,20 +89,6 @@ class WorkWindow:
             output["参数组"] = [page.group_picker.itemText(i) for i in range(page.group_picker.count())]
         if page not in self.dialogs:
             output["子窗口"] = self.viewers.list()
-        labels = {}
-        for form in page.findChildren(QFormLayout):
-            for i in range(form.rowCount()):
-                lab = form.itemAt(i, QFormLayout.LabelRole)
-                field = form.itemAt(i, QFormLayout.FieldRole)
-                if not (lab and isinstance(lab.widget(), QLabel) and field and field.widget()):
-                    continue
-                field_widget = field.widget()
-                label = lab.widget().text()
-                labels[field_widget] = label
-                for child in field_widget.findChildren(QWidget):
-                    labels[child] = label
-        attrs = {id(w): name for name, w in vars(page).items() if isinstance(w, QWidget)}
-
         def register(widget, title, op, value=None, **extra):
             control = str(next(self.ids))
             self.handles[control] = (location, widget, title, op, value, page)
@@ -117,6 +103,22 @@ class WorkWindow:
             register(page, "采用路径", "press")
             register(page, "取消选择", "press")
             return output
+
+        labels = {}
+        for form in page.findChildren(QFormLayout):
+            for i in range(form.rowCount()):
+                lab = form.itemAt(i, QFormLayout.LabelRole)
+                field = form.itemAt(i, QFormLayout.FieldRole)
+                if not (lab and isinstance(lab.widget(), QLabel) and field and field.widget()):
+                    continue
+                field_widget = field.widget()
+                if not field_widget.isVisibleTo(page):
+                    continue
+                label = lab.widget().text()
+                labels[field_widget] = label
+                for child in field_widget.findChildren(QWidget):
+                    labels[child] = label
+        attrs = {id(w): name for name, w in vars(page).items() if isinstance(w, QWidget)}
 
         def register_item(view, row, column, name, header):
             index = view.model().index(row, column)
@@ -629,6 +631,8 @@ class WorkWindow:
                 state["closing"] = None
 
         def inspect_opened():
+            if not timer.isActive():
+                return
             dialog = QApplication.activeModalWidget()
             old = state["dialog"]
             if not dialog or dialog is opener or dialog is old or old is not None and isValid(old) and old.isVisible():
@@ -636,6 +640,8 @@ class WorkWindow:
             destination = state["closing"] if old is not None else reply
             file_picker = isinstance(dialog, QFileDialog) and self.owned_dialog(dialog, opener)
             if destination is None or not (file_picker or self.can_fill(dialog, opener)):
+                return
+            if file_picker and not (dialog.isVisible() and dialog.findChild(QLineEdit, "fileNameEdit")):
                 return
             self.dialogs.pop(old, None)
             state["dialog"], state["closing"] = dialog, None
@@ -659,7 +665,13 @@ class WorkWindow:
                 elif isinstance(result, str):
                     receipt["结果"] = result
                 deliver(receipt)
+        # Cocoa can enter the nested dialog loop as focus moves; the first periodic
+        # timer need not be the first opportunity to pick up a ready Qt file panel.
+        app = QApplication.instance()
         timer = QTimer()
+        def on_focus_changed(_):
+            QTimer.singleShot(0, timer, inspect_opened)
+        app.focusWindowChanged.connect(on_focus_changed)
         timer.setInterval(30)
         timer.timeout.connect(inspect_opened)
         timer.start()
@@ -671,6 +683,7 @@ class WorkWindow:
             (widget.click if isinstance(widget, QAbstractButton) else widget.trigger)()
         finally:
             QApplication.setAttribute(attribute, native_disabled)
+            app.focusWindowChanged.disconnect(on_focus_changed)
             timer.stop()
             self.dialogs.pop(state["dialog"], None)
             runner.task_started.disconnect(observe)
