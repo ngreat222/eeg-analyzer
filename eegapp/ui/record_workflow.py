@@ -71,6 +71,8 @@ class RecordWorkflow:
         self.analysis = None
         self.scope = None
         self.items = []
+        self.single_report_scope = None
+        self.reviewed_epochs = None
         self.cancelled = False
         self.paused_request = None
         self.review_dialog = None
@@ -235,6 +237,9 @@ class RecordWorkflow:
             raise ValueError("已取消选择记录，流程尚未启动。")
         return choice
 
+    def use_reviewed_epochs(self, capture):
+        self.reviewed_epochs = capture
+
     def single_analysis_page(self, step):
         current_page = self.host.stack.currentWidget()
         whole_group = bool(re.search(r"全组|全部被试|所有被试", self.goal))
@@ -244,8 +249,35 @@ class RecordWorkflow:
         use_record = (explicit_record or self.rid and not named_subjects) and self.project.recordings() and not whole_group
         previous_scope = current_page.scope.currentData() if hasattr(current_page, "scope") else None
         page = self.host.pages[step]
+        if step == "时频" and not self.reviewed_epochs and (
+                re.search(r"整[条段].{0,4}(?:连续)?记录|连续(?:数据|信号|时频|记录)", self.goal)
+                or (current_page is page and page.is_continuous() and not re.search(r"分段|分条件", self.goal))):
+            self.rid = self.choose_record()
+            page.record_scope = None
+            self.navigate(step)
+            page.on_show()
+            page.source_mode.setCurrentIndex(1)
+            index = page.raw_records.findData(self.rid)
+            if index < 0:
+                raise ValueError("请先导入这条连续记录。")
+            page.raw_records.setCurrentIndex(index)
+            return page, self.rid
+        if step == "时频":
+            page.source_mode.setCurrentIndex(0)
         if use_record:
             self.rid = self.choose_record()
+            if self.reviewed_epochs is not None:
+                scope, subject = self.reviewed_epochs.existing_epoch_scope(self.project, self.rid)
+                page.record_scope = scope
+                if self.host.stack.currentWidget() is page:
+                    page.on_show()
+                else:
+                    self.navigate(step)
+                index = page.scope.findData(subject.name)
+                if index < 0:
+                    raise ValueError("已选择的分段无法用于当前分析。")
+                page.scope.setCurrentIndex(index)
+                return page, self.rid
             _, rec = self.project.get_rec(self.rid)
             scope, _, path = pj.record_epoch_scope(self.project, rec)
             if not path or not Path(scope.path(path)).is_file():
@@ -273,9 +305,17 @@ class RecordWorkflow:
         name = "事件分段" if step == "分段" else step
         analysis_scope = None
         if step in bridge.ANALYSIS and self.rid and target == self.rid:
-            _, rec = self.project.get_rec(self.rid)
-            scoped, _, _ = pj.record_epoch_scope(self.project, rec)
-            analysis_scope = (step, scoped, self.rid)
+            if step == "时频" and self.host.pages[step].is_continuous():
+                supported = {"通道", "最低频率Hz", "最高频率Hz", "频率步长Hz"}
+                if any(key not in supported for key in settings):
+                    raise ValueError("整条记录时频支持修改通道、频率范围和频率步长。")
+            elif self.reviewed_epochs is not None:
+                scoped, _ = self.reviewed_epochs.existing_epoch_scope(self.project, self.rid)
+                analysis_scope = (step, scoped, self.rid)
+            else:
+                _, rec = self.project.get_rec(self.rid)
+                scoped, _, _ = pj.record_epoch_scope(self.project, rec)
+                analysis_scope = (step, scoped, self.rid)
         state = bridge.session_state(self.host, record_analysis=analysis_scope)
         _, proposal = workbench.run_tool(state, [("step",name)], "edit_step",
             {"target":name, "params":settings, "title":f"本次{step}的参数"})
@@ -291,16 +331,22 @@ class RecordWorkflow:
         step = data["step"] if isinstance(data, dict) else data
         settings = data.get("settings") if isinstance(data, dict) else None
         if step in bridge.ANALYSIS:
-            page, target = self.single_analysis_page(step)
-            self.review_single_settings(step, settings, target)
-            button = getattr(page, "run_btn", None)
-            if button is not None and not button.isEnabled():
-                raise ValueError(button.toolTip() or "当前分析页还没有可用的条件。")
-            if step == "解码" and len(page.classes.checked()) < 2:
-                raise ValueError("当前范围至少需要两个已选类别，才能运行解码。")
-            task = page.go()
+            try:
+                page, target = self.single_analysis_page(step)
+                self.review_single_settings(step, settings, target)
+                button = getattr(page, "run_btn", None)
+                if button is not None and not button.isEnabled():
+                    raise ValueError(button.toolTip() or "当前分析页还没有可用的条件。")
+                if step == "解码" and len(page.classes.checked()) < 2:
+                    raise ValueError("当前范围至少需要两个已选类别，才能运行解码。")
+                task = page.go()
+            finally:
+                if self.reviewed_epochs is not None:
+                    self.host.pages[step].record_scope = None
         elif step == "报告导出":
             page = self.navigate("报告")
+            if self.single_report_scope is not None:
+                page.show_items(self.items, self.single_report_scope)
             items = list(page.displayed_items)
             if not items:
                 raise ValueError("报告页还没有结果可供导出。")
@@ -345,6 +391,13 @@ class RecordWorkflow:
                 receipt = {"已导出":str(path), "结果":str(path)}
                 self.panel.chat.action_button("打开本次报告", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))))
             else:
+                if step in bridge.ANALYSIS:
+                    if self.reviewed_epochs is not None:
+                        result.notes.append("本次分析使用复核时已有的分段，不包含随后保存的 ICA 标记。")
+                    if self.single_report_scope != target:
+                        self.items.clear()
+                    self.single_report_scope = target
+                    self.items.append((datetime.now(), result))
                 receipt = {"结果":result.title, "图表":[title for title, _ in result.figures], "指标":result.metrics}
             self.panel.say("工作窗口", f"{target} · {step}已完成")
             reply.put(dict(receipt, 步骤=step, 范围=target))

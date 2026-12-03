@@ -38,6 +38,27 @@ owner.close()
 
 
 class DesktopStartupTest(unittest.TestCase):
+    def test_first_paint_without_analysis_or_update_dependencies(self):
+        # A fresh interpreter makes this independent of the order of GUI tests.
+        code = """
+import sys, tempfile
+from pathlib import Path
+from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QApplication
+from eegapp.ui.welcome_window import WelcomeWindow
+app = QApplication([])
+with tempfile.TemporaryDirectory() as folder:
+    window = WelcomeWindow(QSettings(str(Path(folder) / "test.ini"), QSettings.IniFormat))
+    window.show()
+    app.processEvents()
+    assert not window.welcome.open_button.icon().isNull()
+    assert not window.welcome.folder.pixmap().isNull()
+    assert not {"qtawesome", "matplotlib", "pandas", "mne", "torch", "eegapp.core.updater"}.intersection(sys.modules)
+    window.close()
+"""
+        subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1],
+                       env={**os.environ, "QT_QPA_PLATFORM": "offscreen"}, timeout=30, check=True)
+
     def launch(self, folder, mode="normal"):
         return subprocess.Popen(
             [sys.executable, "-c", PROBE, str(folder), mode],

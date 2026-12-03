@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QFileDialog, QComboBox, QLabel, QMessageBox, QScro
 
 from ..theme import C
 from .base import BasePage
+from .file_locations import desktop_folder
 from .common import log
 from .widgets import Card, EmptyState, Section, btn, fig_pixmap, fig_png_bytes, hbox, label
 
@@ -28,6 +29,9 @@ def method_summary(res):
     if res.kind == "ERP" and {"条件", "通道", "指标时间窗"} <= p.keys():
         return (f"把「{p['条件']}」各条件的试次按分段零点对齐，分别平均 {p['通道']} 的脑电信号。"
                 f"用 {p['指标时间窗']} 内的平均振幅描述该时段的反应，单位为 µV。")
+    if res.kind == "时频" and p.get("方法") == "滑窗短时傅里叶":
+        return (f"对{p['输入']}使用 {p['窗长']}的 Hann 窗，沿记录以约 {p['步长']}为间隔计算功率谱密度。"
+                "横轴从记录起点计时，色标单位为 dB (µV²/Hz)，有坏段的计算窗不参与平均。")
     if res.kind == "时频" and {"通道", "基线"} <= p.keys():
         return (f"用 Morlet 小波估计 {p['通道']} 的功率随时间和频率的变化。"
                 f"各条件图以 {p['基线'].split('（')[0]} 为基线，正 dB 表示功率高于基线，负 dB 表示低于基线。")
@@ -205,7 +209,7 @@ class ReportPage(BasePage):
         if not items:
             QMessageBox.information(self, "报告", "还没有分析结果。")
             return
-        start = self.project.folder if self.project else os.path.expanduser("~/Desktop")
+        start = self.project.folder if self.project else desktop_folder()
         folder = QFileDialog.getExistingDirectory(self, "选择导出位置", start)
         if not folder:
             return

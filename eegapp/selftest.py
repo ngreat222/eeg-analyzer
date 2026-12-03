@@ -170,9 +170,11 @@ def ica_graph_review(app, folder):
         return pj.Project.load(project.folder).get_rec(rec.id)[1]
 
     def click_map(index, title=False):
+        page.work_tabs.setCurrentWidget(page.view)
         fig, axes = next((f, axes) for f, axes in page.component_maps if index in axes.values())
         ax = next(ax for ax, i in axes.items() if i == index)
         canvas = fig.canvas
+        assert canvas.isVisibleTo(window) and canvas.isEnabled()
         canvas.draw()
         box = ax.title.get_window_extent(canvas.get_renderer()) if title else ax.bbox
         x, y = box.get_points().mean(axis=0) / canvas.device_pixel_ratio
@@ -286,9 +288,14 @@ def ica_graph_review(app, folder):
             warning.reset_mock()
             page._select()
             # Direct edits persist even when leaving the page without starting a job.
+            page.side_button.click()
+            page.group_picker.setCurrentText("滤波")
+            assert page.harm.isVisibleTo(window) and page.harm.isEnabled()
             page.harm.click()
             harmonic = page.harm.isChecked()
+            assert not window.runner.busy
             page.open_step("坏段")
+            assert page.segment_limit.isVisibleTo(window) and page.segment_limit.isEnabled()
             page.segment_limit.setFocus()
             page.segment_limit.stepUp()
             page.segment_limit.clearFocus()
@@ -710,6 +717,11 @@ def run(out_path):
         saved = project.epochs(subject.name)
         assert "剔除/伪迹" in saved.event_id and len(saved["剔除/伪迹"]) == 0
         window = MainWindow(settings=QSettings(os.path.join(tmp, "retained.ini"), QSettings.IniFormat))
+        def run_now(title, work, done, *, on_error):
+            result = work()
+            done(result)
+            return result
+
         try:
             window.set_project(project, quiet=True)
             for key, prefix in (("ERP", "erp_"), ("时频", "tfr_")):
@@ -719,12 +731,20 @@ def run(out_path):
                 assert set(conditions + ["文本", "视频", "刺激"]) <= set(names), names
                 assert not {"剔除/伪迹", "剔除", "伪迹"}.intersection(names), names
                 selection = page.conds.checked()
-                assert len(selection) == 2, selection
-                assert set(saved[selection[0]].selection).isdisjoint(saved[selection[1]].selection), selection
+                page.ch.setText("Cz")
+                if key == "时频":
+                    assert selection == [] and page.run_btn.isEnabled(), selection
+                    with patch.object(page, "run", side_effect=run_now):
+                        pooled = page.go()
+                    values = pooled.arrays["tfr_全部保留分段"]
+                    assert pooled.params["条件"] == "全部保留分段" and pooled.params["合并试次"] == "sub01 2 个"
+                    assert values.shape[0] == len(saved) == 2 and np.isfinite(values).all()
+                else:
+                    assert len(selection) == 2, selection
+                    assert set(saved[selection[0]].selection).isdisjoint(saved[selection[1]].selection), selection
                 for i, name in enumerate(names):
                     page.conds.item(i).setCheckState(Qt.Checked if name in conditions else Qt.Unchecked)
-                page.ch.setText("Cz")
-                with patch.object(page, "run", side_effect=lambda title, work, done: work()):
+                with patch.object(page, "run", side_effect=run_now):
                     result = page.go()
                 for condition in conditions:
                     values = result.arrays[prefix + condition]
@@ -733,7 +753,7 @@ def run(out_path):
                 assert all("nan" not in str(metric).lower() for metric in result.metrics), result.metrics
         finally:
             window.close()
-        return "重新打开分段后，ERP 和时频均按保留试次选取条件并生成单试次结果"
+        return "默认整体时频使用两个保留试次；按条件运行 ERP 和时频时分别得到一个试次，剔除的条件未进入结果"
     check("ERP 与时频剔除空条件", retained_conditions)
 
     def rsa_options():

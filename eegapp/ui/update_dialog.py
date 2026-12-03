@@ -9,7 +9,6 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QProgressBar, QVBoxLayout
 
 from .. import __version__
-from ..core import updater
 
 
 class _TransferSignals(QObject):
@@ -47,7 +46,7 @@ class UpdateController(QObject):
             self._check()
 
     def _check(self):
-        self._run("check", lambda: updater.check_for_update(__version__, cancelled=self.stopped.is_set))
+        self._run("check", lambda updater: updater.check_for_update(__version__, cancelled=self.stopped.is_set))
 
     def _run(self, job, work):
         if self.closed or self.job:
@@ -59,7 +58,8 @@ class UpdateController(QObject):
 
         def run():
             try:
-                result = work()
+                from ..core import updater
+                result = work(updater)
             except Exception as exc:
                 signals.completed.emit(job, None, str(exc) or type(exc).__name__)
             else:
@@ -129,7 +129,7 @@ class UpdateController(QObject):
             if self.path:
                 if self._can_install():
                     self.install_requested = True
-                    self._run("verify", lambda: updater.verify_file(self.path, self.update, cancelled=self.stopped.is_set))
+                    self._run("verify", lambda updater: updater.verify_file(self.path, self.update, cancelled=self.stopped.is_set))
             elif self.update:
                 self.bar.setValue(0)
                 cache = QStandardPaths.writableLocation(QStandardPaths.CacheLocation)
@@ -138,7 +138,7 @@ class UpdateController(QObject):
                     self._render()
                     return
                 target = Path(cache) / "updates"
-                self._run("download", lambda: updater.download_update(
+                self._run("download", lambda updater: updater.download_update(
                     self.update, target, progress=self.signals.progress.emit, cancelled=self.stopped.is_set))
             else:
                 self._check()

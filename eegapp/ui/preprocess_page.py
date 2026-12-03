@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFi
                                QScrollArea, QTabWidget, QVBoxLayout)
 
 from ..core import analysis, events, project as pj, quality, single
+from ..core import preprocessing_history as checkpoints
 from ..core.single import parse_names
 from .. import theme
 from ..theme import C
@@ -22,6 +23,7 @@ from .channel_selection import ChannelDialog, ChannelPicker, channel_field
 from .common import combo, fspin, line, log
 from .widgets import ResultView, StepList, btn, checkbox, hbox, label
 from .segment_editor import SegmentEditor
+from .file_locations import desktop_folder
 from .record_waveform import RecordWaveform, RecordingTimeline, Source
 
 MONTAGES = ["自动识别", "不设置"] + single.STANDARD_MONTAGES
@@ -192,6 +194,16 @@ class PreprocessPage(BasePage):
         self._active_record = None
         self._record_choices = {}
         self.work_tabs.currentChanged.connect(self._open_result)
+        self.history_bar = QWidget()
+        self.history_picker = combo([])
+        self.history_picker.setAccessibleName("查看已保存的预处理步骤")
+        self.restore_step = btn("回到此步", self._restore_checkpoint, None, "mdi6.history")
+        self.restore_step.setToolTip("把选中的信号设为当前输入，后续分段需重新生成。已保存的其他步骤仍可查看。")
+        self.history_bar.setLayout(hbox(label("查看结果"), self.history_picker, self.restore_step))
+        self.history_bar.hide()
+        self.history_picker.activated.connect(lambda _: self._display_checkpoint())
+        self._shown_result = None
+        self.body.addWidget(self.history_bar)
         self.body.addWidget(self.work_tabs, 1)
         self.raw = self.ica = self.raw_ica = None
         self._raw_from_single_fit = False
@@ -290,7 +302,7 @@ class PreprocessPage(BasePage):
         menu.addAction("按完整流程处理这条记录", self.process_one)
         menu.addAction("选择多条记录批量预处理…", lambda: self.ctx.open_work_page("批量预处理"))
         more.setMenu(menu)
-        preview = btn("载入查看", self.preview, None, "mdi6.eye-outline")
+        preview = btn("查看原始信号", self.preview, None, "mdi6.eye-outline")
         preview.setToolTip("查看当前记录的波形与频谱")
         self.to_events = btn("这条记录的事件与分段", self._go_to_events, None, "mdi6.arrow-right")
         self._work_actions = (more, preview, self.to_events)
@@ -310,6 +322,13 @@ class PreprocessPage(BasePage):
             field.editingFinished.connect(lambda field=field: self._save_manual_settings() if field.isModified() else None)
 
     def open_step(self, name):
+        if name == "保存":
+            if self.work_tabs.isTabEnabled(2):
+                self._close_inline()
+                self.work_tabs.setCurrentIndex(2)
+            else:
+                self.ctx.statusBar().showMessage("选择一步并运行后，信号和处理详情会保存在「处理结果」。", 5500)
+            return
         if self.steps.expanded_name == name:
             self._close_inline()
             return
@@ -424,14 +443,26 @@ class PreprocessPage(BasePage):
 
     def _adjust_result_step(self):
         cur = self._current()
-        if cur and cur[1].step_history:
-            self._open_inline(cur[1].step_history[-1]["step"])
+        if cur:
+            step = checkpoints.versions(cur[1]).get(self.history_picker.currentData(), {}).get("step")
+            if step in pj.SINGLE_STEPS:
+                selected = self.history_picker.currentData()
+                if selected != cur[1].clean_file:
+                    self._restore_checkpoint()
+                    if cur[1].clean_file != selected:
+                        return
+                self._open_inline(step)
 
     def _result_action(self):
         cur = self._current()
         show = self.content.currentIndex() == 0 and self.work_tabs.currentIndex() == 2
-        step = cur[1].step_history[-1]["step"] if cur and cur[1].step_history else None
-        self.adjust_step.setVisible(bool(show and step))
+        output = self.history_picker.currentData()
+        step = checkpoints.versions(cur[1]).get(output, {}).get("step") if cur else None
+        self.history_bar.setVisible(bool(show and cur))
+        revert_current = cur and output and output == cur[1].clean_file
+        self.restore_step.setText("撤回这一步" if revert_current else "回到此步")
+        self.restore_step.setEnabled(bool(cur and output is not None and (revert_current or output != cur[1].clean_file)))
+        self.adjust_step.setVisible(bool(show and step in pj.SINGLE_STEPS))
         if step:
             self.adjust_step.setText(f"调整{step}")
 
@@ -501,7 +532,7 @@ class PreprocessPage(BasePage):
         if cur and attr != "segment_limit_uv":
             self.raw = self.ica = self.raw_ica = self._sig = None
             self.component_maps = []
-            self.work_tabs.setTabEnabled(1, False)
+            self._invalidate_inspection()
             self._update_steps()
 
     def _save_manual_settings(self, *_):
@@ -554,7 +585,7 @@ class PreprocessPage(BasePage):
             if self.raw is not None and self._signature(*cur) != self._sig:
                 self.raw = self.ica = self.raw_ica = self._sig = None
                 self.component_maps = []
-                self.work_tabs.setTabEnabled(1, False)
+                self._invalidate_inspection()
             if self.ica is not None and self.fit_settings == self.fit_controls():
                 self.ica.exclude = sorted(self.marked_components())
             self._update_steps()
@@ -629,7 +660,8 @@ class PreprocessPage(BasePage):
             self.work_tabs.setCurrentIndex(0)
             self.view.reset()
             self.result_view.reset()
-            self.work_tabs.setTabEnabled(1, False)
+            self._shown_result = None
+            self._invalidate_inspection()
             self.component_maps.clear()
             self.raw = self.ica = self.raw_ica = self._sig = None
         self.recs.setToolTip("\n".join(filter(None, (self.recs.currentText(), self.recs.currentData(Qt.ToolTipRole)))))
@@ -662,6 +694,13 @@ class PreprocessPage(BasePage):
         self._update_chan_label(r)
         self._update_steps()
 
+    def _invalidate_inspection(self):
+        # Otherwise Qt selects the adjacent results tab and starts reading a spectrum
+        # while the user is still editing parameters.
+        if self.work_tabs.currentWidget() is self.view:
+            self.work_tabs.setCurrentIndex(0)
+        self.work_tabs.setTabEnabled(1, False)
+
     def show_inspection(self, result):
         self.view.show_result(result)
         self.work_tabs.setTabEnabled(1, True)
@@ -669,24 +708,85 @@ class PreprocessPage(BasePage):
 
     def _open_result(self, index):
         self._result_action()
-        if index != 2 or self.result_view.widget() is not self.result_view.empty:
-            return
-        cur = self._current()
-        if not cur or not pj.has_continuous_result(self.project, cur[1]):
-            return
-        project, record = self.project, cur[1]
-        rel = record.clean_file
-        path = project.path(rel)
+        if index == 2:
+            self._display_checkpoint()
 
+    def _sync_history(self, rec):
+        selected = self.history_picker.currentData()
+        key = (rec.id, rec.clean_file)
+        if getattr(self, "_history_tip", None) != key:
+            selected = rec.clean_file
+        self._history_tip = key
+        entries = checkpoints.versions(rec)
+        active = {item.get("output") for item in rec.step_history}
+        with QSignalBlocker(self.history_picker):
+            self.history_picker.clear()
+            self.history_picker.addItem("原始记录" + (" · 当前" if not rec.clean_file else ""), "")
+            for path, item in entries.items():
+                suffix = " · 当前" if path == rec.clean_file else " · 历史版本" if path not in active else ""
+                name = "  ".join(filter(None, [item["step"], item.get("at", "").replace("T", " ")]))
+                self.history_picker.addItem(name + suffix, path)
+            idx = self.history_picker.findData(selected)
+            self.history_picker.setCurrentIndex(idx if idx >= 0 else self.history_picker.findData(rec.clean_file))
+        self._result_action()
+
+    def _display_checkpoint(self):
+        cur = self._current()
+        if not cur:
+            return
+        project, (subj, rec) = self.project, cur
+        output = self.history_picker.currentData()
+        if output is None:
+            return
+        self._result_action()
+        key = (project, rec.id, output)
+        if self._shown_result == key and self.result_view.widget() is not self.result_view.empty:
+            return
+        if self.ctx.runner.busy:
+            return
+        entry = checkpoints.versions(rec).get(output)
+        self.result_view.reset()
+        self._shown_result = None
         def load():
             import mne
-            with mne.io.read_raw_fif(path, preload=False, verbose=False) as raw:
-                return self._clean_result(record, raw)
-
+            if output:
+                with mne.io.read_raw_fif(project.path(output), preload=False, verbose=False) as raw:
+                    return self._clean_result(rec, raw, entry)
+            with pj.reading.read_header(rec.source, log=log) as raw:
+                return self._clean_result(rec, raw, dict(step="原始记录", outcome="原始记录尚未应用任何预处理。", params={}))
         def done(result):
-            if self._still_selected(project, record) and record.clean_file == rel:
+            if self._still_selected(project, rec) and self.history_picker.currentData() == output:
                 self.result_view.show_result(result)
-        self.run(f"读取 {record.id} 的处理结果", load, done)
+                self._shown_result = key
+        self.run(f"读取 {rec.id} 的步骤结果", load, done)
+
+    def _restore_checkpoint(self):
+        cur = self._current()
+        if not cur or self.ctx.runner.busy:
+            return
+        subject, rec = cur
+        output = self.history_picker.currentData()
+        if output is None:
+            return
+        if output == rec.clean_file:
+            if not output:
+                return
+            output = checkpoints.versions(rec)[output].get("input", "")
+        if rec.record_epochs_file or subject.epochs_file:
+            if QMessageBox.question(self, "回到此步", "已有分段基于先前的连续结果。回退后需要重新分段，继续吗？") != QMessageBox.Yes:
+                return
+        try:
+            checkpoints.restore(self.project, subject, rec, output)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "未能回退", str(exc))
+            return
+        self.raw = self.ica = self.raw_ica = self._sig = None
+        self.component_maps.clear()
+        self._invalidate_inspection()
+        self.ctx.project_changed(f"{rec.id} · 已切换当前输入")
+        self._update_steps()
+        self.work_tabs.setCurrentIndex(2)
+        self._display_checkpoint()
 
     def _update_chan_label(self, r):
         if r.non_eeg is None:
@@ -711,11 +811,13 @@ class PreprocessPage(BasePage):
         done = saved and r.status == pj.REC_DONE
         self.steps.status.setText("已单步处理" if partial else "已处理" if done else "待重新处理" if r.clean_file else "待处理")
         self._update_step_hint()
-        if not saved and self.work_tabs.currentIndex() == 2:
+        have_history = bool(r.clean_file or r.step_archive)
+        if not have_history and self.work_tabs.currentIndex() == 2:
             self.work_tabs.setCurrentIndex(0)
-        if not saved and self.result_view.widget() is not self.result_view.empty:
+        if not have_history and self.result_view.widget() is not self.result_view.empty:
             self.result_view.reset()
-        self.work_tabs.setTabEnabled(2, saved)
+        self.work_tabs.setTabEnabled(2, have_history)
+        self._sync_history(r)
         applied = [item["step"] for item in r.step_history] if partial else []
         loaded = self.raw is not None and not self._raw_from_single_fit
         hint = self._non_eeg_hint.get(r.id)
@@ -785,7 +887,7 @@ class PreprocessPage(BasePage):
         self.bads.setText(single.format_channels(rec.bads))
         self.raw = self.ica = self.raw_ica = self._sig = None
         self.component_maps.clear()
-        self.work_tabs.setTabEnabled(1, False)
+        self._invalidate_inspection()
         self.view.reset()
         self._update_steps()
         action = "已撤销上次标记" if undo else "标记已保存"
@@ -910,7 +1012,7 @@ class PreprocessPage(BasePage):
                     return False
                 self.raw = self.ica = self.raw_ica = self._sig = None
                 self.component_maps = []
-                self.work_tabs.setTabEnabled(1, False)
+                self._invalidate_inspection()
                 self.view.reset()
                 self._update_steps()
                 self.ctx.statusBar().showMessage(f"{rec.id} · 已保存 {len(selected)} 个坏段", 6000)
@@ -927,7 +1029,7 @@ class PreprocessPage(BasePage):
         return self.run("读取原始波形" if mode == "manual" else "检测坏段候选", work, done)
 
     def _pick_locs(self):
-        p, _ = QFileDialog.getOpenFileName(self, "电极位置文件", os.path.expanduser("~/Desktop"),
+        p, _ = QFileDialog.getOpenFileName(self, "电极位置文件", desktop_folder(),
                                            "电极位置 (*.locs *.loc *.elc *.sfp *.elp *.txt *.csd *.bvef);;所有文件 (*)")
         if p:
             self.locs.setText(os.path.normpath(p))
@@ -944,15 +1046,14 @@ class PreprocessPage(BasePage):
 
     # ------------------------------------------------------------ 操作
     def _load(self, s, r, pipe, with_figs=True):
-        """后台读取、设置通道并滤波（坏导按设置插值）。返回 (raw, 非脑电通道建议, 检查结果)。"""
+        """查看原始记录时仅准备通道；为完整流程预拟合 ICA 时使用相同的滤波输入。"""
         hint = {}
         raw, dropped = pj.open_raw(s, r, pipe, log=log, hint_out=hint)
         res = analysis.Result("预处理", f"{s.name}" + (f" · {r.condition}" if r.condition else "") + " · 检查")
+        if not with_figs:
+            pj.filter_raw(raw, pipe, log=log)
         if with_figs:
-            res.figures.append(("滤波前功率谱", single.plot_psd(raw, 0, 80)))
-        pj.filter_raw(raw, pipe, log=log)
-        if with_figs:
-            res.figures.append(("滤波后功率谱", single.plot_psd(raw, 0, min(80, raw.info["sfreq"] / 2))))
+            res.figures.append(("原始记录功率谱", single.plot_psd(raw, 0, min(80, raw.info["sfreq"] / 2))))
             if raw.get_montage() is not None:
                 res.figures.append(("电极位置", single.plot_sensors(raw)))
         res.metrics = [("脑电通道", str(len(raw.ch_names)), f"去掉 {len(dropped)} 个非脑电通道"),
@@ -975,7 +1076,7 @@ class PreprocessPage(BasePage):
             if not self._still_selected(project, r, sig):
                 return
             self.raw, hint, res = out
-            self._raw_from_single_fit = False
+            self._raw_from_single_fit = True
             self._non_eeg_hint[r.id] = hint
             self.ica = self.raw_ica = None
             self._sig = sig
@@ -1135,7 +1236,7 @@ class PreprocessPage(BasePage):
 
     def browse(self):
         if self.raw is None:
-            QMessageBox.information(self, "先载入", "先点「载入查看」。")
+            QMessageBox.information(self, "先载入", "先点「查看原始信号」。")
             return
         s, r = self._current()
         try:
@@ -1185,7 +1286,7 @@ class PreprocessPage(BasePage):
                     self.bads.setText(single.format_channels(r.bads))
                     self.raw = self.ica = self.raw_ica = self._sig = None
                     self.work_tabs.setCurrentIndex(0)
-                    self.work_tabs.setTabEnabled(1, False)
+                    self._invalidate_inspection()
                     self.view.reset()
                     self.component_maps = []
                     self._update_steps()
@@ -1205,6 +1306,15 @@ class PreprocessPage(BasePage):
             return
         pipe = self.project.pipeline
         sig = self._signature(s, r)
+        if step_source is None and (self._focused_step == "ICA" or r.status == pj.REC_PARTIAL):
+            step_source = self.step_source.currentData()
+        input_key = None
+        if step_source is not None:
+            try:
+                input_key = checkpoints.ica_input_key(self.project, s, r, step_source)
+            except ValueError as exc:
+                QMessageBox.warning(self, "无法选择 ICA 输入", str(exc))
+                return
         reuse = self.raw if (step_source is None and not self._raw_from_single_fit and self._sig == sig) else None
         fit_settings = self.fit_controls()
         fit_project = self.project
@@ -1246,6 +1356,7 @@ class PreprocessPage(BasePage):
                 return
             self.raw, self.ica, self.raw_ica, sug, res, hint = out
             self._raw_from_single_fit = step_source is not None
+            self._fit_step_input = input_key
             if hint is not None:
                 self._non_eeg_hint[r.id] = hint
             self._sig = sig
@@ -1431,29 +1542,44 @@ class PreprocessPage(BasePage):
         self.project.save()
         self.ctx.project_changed(msg)
 
-    def _clean_result(self, record, raw):
-        partial = record.step_history if record.status != pj.REC_DONE else []
-        title = partial[-1]["step"] + " · 单步结果" if partial else "预处理完成"
-        result = analysis.Result("预处理", f"{record.id} · {title}")
+    def _clean_result(self, record, raw, entry=None):
+        entry = entry or checkpoints.versions(record).get(record.clean_file, {})
+        step = entry.get("step", "预处理")
+        result = analysis.Result("预处理", f"{record.id} · {step}结果")
         sfreq = raw.info["sfreq"]
-        n_eeg = raw.get_channel_types().count("eeg")
         result.metrics = [
-            ("脑电通道", str(n_eeg), f"保存的通道总数 {len(raw.ch_names)}"),
-            ("时长", f"{raw.n_times / sfreq:.1f} 秒", f"采样率 {sfreq:g} Hz"),
+            ("脑电通道", str(raw.get_channel_types().count("eeg")), f"总通道数 {len(raw.ch_names)}"),
+            ("采样率", f"{sfreq:g} Hz", f"{raw.n_times} 个采样点，时长 {raw.n_times / sfreq:.2f} 秒"),
         ]
-        if partial:
-            result.params["已运行步骤"] = " → ".join(item["step"] for item in partial)
-            result.notes = [f"输入：{partial[-1]['input'] or record.source}", f"保存位置：{record.clean_file}"]
-        history = record.processed_ica
-        if history:
-            removed = "、".join(f"IC-{i:03d}" for i in history["exclude"])
-            result.metrics.append(("ICA 去除", removed or "无", ICA_MODES[history["mode"]]))
-        elif not partial:
+        ica = entry.get("result_ica", {})
+        if ica:
+            removed = "、".join(f"IC-{i:03d}" for i in ica.get("exclude", []))
+            result.metrics.append(("ICA 去除", removed or "无", ICA_MODES.get(ica.get("mode"), "来源未记录")))
+        elif entry.get("status") == pj.REC_DONE:
             result.metrics.append(("ICA 去除", "未记录", "历史结果未保存成分清单"))
-        result.notes.append("功率谱显示处理后各频率的信号强度，可检查工频附近是否仍有突出峰值。"
-                            "下一步可到「事件与分段」选择事件或固定时长，划分试次。")
+        before, after = entry.get("before", {}), entry.get("after", {})
+        if before.get("ptp_uv") is not None and after.get("ptp_uv") is not None and step != "通道":
+            result.metrics.append(("峰峰值", f"{before['ptp_uv']:.2f} → {after['ptp_uv']:.2f} µV",
+                                   "前 5 秒有效样本，各脑电通道的中位数"))
+        result.notes = [entry.get("outcome", "历史结果未记录本步的具体参数。")]
+        if entry.get("output"):
+            parent = entry.get("input")
+            result.params["本步输入"] = checkpoints.versions(record).get(parent, {}).get("step", "已有连续结果") if parent else "原始记录"
+        if entry.get("status") == pj.REC_DONE and entry.get("output") == record.clean_file and record.step_history:
+            result.table_title = "本次流程的各步结果"
+            result.table = (["步骤", "实际处理"], [[item["step"], item.get("outcome", "历史没有详细记录")]
+                                                  for item in record.step_history])
+        if entry.get("skipped"):
+            result.notes.append("完整流程跳过：" + "、".join(entry["skipped"]))
+        if entry.get("output"):
+            result.notes.append(f"连续结果：{entry['output']}")
         try:
-            result.figures.append(("处理后功率谱", single.plot_psd(raw, 0, min(60, sfreq / 2))))
+            from matplotlib import pyplot as plt
+            end = min(60.0, (raw.n_times - 1) / sfreq)
+            spectrum = raw.compute_psd(fmin=0, fmax=min(60, sfreq / 2), tmax=end, picks="eeg")
+            figure = spectrum.plot(average=True, show=False, exclude="bads")
+            plt.close(figure)  # The result view owns this figure in its embedded canvas.
+            result.figures.append((f"该步功率谱 · 前 {end:g} 秒", figure))
         except (ValueError, RuntimeError) as exc:
             result.notes.append(f"连续数据已保存。功率谱未能绘制：{exc}")
         return result
@@ -1475,8 +1601,14 @@ class PreprocessPage(BasePage):
         if not self.ctx.finish_mark_editors([rec.id]) or not self._save_pipe():
             return
         project = self.project
+        fit = None
+        if step == "ICA" and self.ica is not None and self._raw_from_single_fit and (
+                self._sig == self._signature(subj, rec) and self.fit_controls() == self.fit_settings):
+            now = checkpoints.ica_input_key(project, subj, rec, source)
+            if now == getattr(self, "_fit_step_input", None):
+                fit = self.ica
         def work():
-            raw = pj.preprocess_step(project, subj, rec, step, source=source, log=log)
+            raw = pj.preprocess_step(project, subj, rec, step, source=source, ica=fit, log=log)
             try:
                 return self._clean_result(rec, raw)
             finally:
@@ -1485,7 +1617,8 @@ class PreprocessPage(BasePage):
             if self._still_selected(project, rec):
                 self.raw = self.ica = self.raw_ica = self._sig = None
                 self.component_maps.clear()
-                self.work_tabs.setTabEnabled(1, False)
+                self._invalidate_inspection()
+                self._shown_result = (project, rec.id, rec.clean_file)
                 self.result_view.show_result(result)
             if self.project is project:
                 self.ctx.project_changed(f"{rec.id} · {step}已保存")
@@ -1502,22 +1635,29 @@ class PreprocessPage(BasePage):
             return
         proj = self.project
         use = self.raw is not None and not self._raw_from_single_fit and self._sig == self._signature(s, r)
-        raw = self.raw.copy() if use else None
         ica = self.ica if use and getattr(self,"fit_settings",None)==self.fit_controls() else None
         if self.raw is not None and not use:
             log("设置或坏导在载入后改过，按新设置重新读取处理")
 
         def work():
-            with pj.preprocess_recording(proj, s, r, raw=raw, ica=ica, log=log) as out:
+            with pj.preprocess_recording(proj, s, r, ica=ica, log=log) as out:
                 return self._clean_result(r, out)
 
         def done(res):
-            self._after(f"{r.id} 预处理完成")
-            self.result_view.show_result(res)
+            if self.project is proj:
+                self.ctx.project_changed(f"{r.id} 预处理完成")
+            if self._still_selected(proj, r):
+                self._shown_result = (proj, r.id, r.clean_file)
+                self.result_view.show_result(res)
+                self.work_tabs.setCurrentIndex(2)
 
         self.work_tabs.setCurrentIndex(0)
         self.steps.status.setText("正在处理")
-        return self.run(f"处理 {r.id}", work, done)
+        self.show_settings(False)
+        def failed(_message):
+            if self._still_selected(proj, r):
+                self._update_steps()
+        return self.ctx.runner.run(f"处理 {r.id}", work, done, on_error=failed)
 
     def process_all(self):
         if not self.need_project(need_done=False):

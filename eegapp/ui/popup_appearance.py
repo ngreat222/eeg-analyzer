@@ -1,21 +1,16 @@
 """Apply the current BIAP appearance to application, Qt and browser dialogs."""
 import sys
-import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QColor, QIcon, QPalette
-from PySide6.QtWidgets import QApplication, QDialog, QMenu
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMenu
 
 from .. import compat, theme
 
 
 def check_qss():
-    import qtawesome
-    path = Path(tempfile.gettempdir()) / "eeg_analyzer_check.png"
-    if not path.is_file():
-        if not qtawesome.icon("mdi6.check-bold", color="#ffffff").pixmap(32, 32).save(str(path)):
-            return ""
+    path = Path(compat.resource_path("assets", "check-white.png"))
     return (f"\nQCheckBox::indicator:checked, QTableView::indicator:checked, QListView::indicator:checked "
             f"{{ image: url({path.as_posix()}); }}\n")
 
@@ -24,7 +19,6 @@ def popup_appearance():
     app = QApplication.instance()
     manager = getattr(app, "_biap_popup_appearance", None)
     if manager is None:
-        QApplication.setAttribute(Qt.AA_DontUseNativeDialogs)
         manager = app._biap_popup_appearance = PopupAppearance(app)
         app.installEventFilter(manager)
     return manager
@@ -73,6 +67,14 @@ class PopupAppearance(QObject):
                 self.apply(widget)
 
     def apply(self, widget):
+        if isinstance(widget, QFileDialog):
+            if not (widget.testOption(QFileDialog.DontUseNativeDialog) or
+                    self.app.testAttribute(Qt.AA_DontUseNativeDialogs)):
+                return
+            if not widget.property("biapSidebarReady"):
+                from .file_locations import add_sidebar_locations
+                widget.setProperty("biapSidebarReady", True)
+                add_sidebar_locations(widget)
         if widget.property("biapTheme") == self.mode:
             return
         widget.setProperty("biapTheme", self.mode)
@@ -93,6 +95,6 @@ class PopupAppearance(QObject):
     def eventFilter(self, widget, event):
         if event.type() in (QEvent.Polish, QEvent.Show) and isinstance(widget, (QDialog, QMenu)):
             self.apply(widget)
-            if event.type() == QEvent.Show and isinstance(widget, QDialog):
+            if event.type() == QEvent.Show and isinstance(widget, QDialog) and widget.property("biapTheme"):
                 self.title_bar(widget)
         return False

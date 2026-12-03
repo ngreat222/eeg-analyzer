@@ -196,8 +196,7 @@ class MainWindow(QMainWindow):
             return
         if origin[1] != self._diagnostic_generation:
             return
-        self.ai_action.setChecked(True)
-        if self.assistant is not None:
+        if self._ensure_assistant():
             self.assistant.error_guide.report(title, message, details)
 
     def show_project_sources(self, visible):
@@ -206,19 +205,29 @@ class MainWindow(QMainWindow):
         if self.assistant is not None:
             self.assistant.show_library(visible)
 
-    def toggle_assistant(self, visible):
-        if visible and self.assistant is None:
-            try:
-                from .assistant_panel import Studio
-                self.assistant = Studio(host=self)
-            except Exception as exc:
+    def _ensure_assistant(self):
+        if self.assistant is not None:
+            return True
+        try:
+            from .assistant_panel import Studio
+            self.assistant = Studio(host=self)
+        except Exception as exc:
+            if self.ai_action.isChecked():
                 self.ai_action.setChecked(False)
-                QMessageBox.warning(self,"打开 AI 助手",str(exc))
-                return
-            self.panels.addWidget(self.assistant)
-            width = self.panels.width()
-            assistant_width = min(520, max(360, int(width * .35)))
-            self.panels.setSizes([max(320, width - assistant_width), assistant_width])
+                QMessageBox.warning(self, "打开 AI 助手", str(exc))
+            else:
+                log(f"助手提示未能加载：{exc}")
+            return False
+        self.panels.addWidget(self.assistant)
+        width = self.panels.width()
+        assistant_width = min(520, max(360, int(width * .35)))
+        self.panels.setSizes([max(320, width - assistant_width), assistant_width])
+        self.assistant.setVisible(self.ai_action.isChecked())
+        return True
+
+    def toggle_assistant(self, visible):
+        if visible and not self._ensure_assistant():
+            return
         if self.assistant is not None:
             if not visible:
                 self.sources_action.setChecked(False)

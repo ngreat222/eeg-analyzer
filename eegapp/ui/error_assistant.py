@@ -33,7 +33,7 @@ class ErrorAssistant(QObject):
         if fingerprint in self.recent or any(v[2] == fingerprint for v in self.pending.values()):
             return
         self.recent[fingerprint] = now
-        self.studio.say("错误解析 · 本地", issue.summary())
+        update = self.studio.record_diagnostic(issue, str(reason))
         if not remote or len(self.pending) >= 2:
             return
         try:
@@ -44,7 +44,7 @@ class ErrorAssistant(QObject):
         if not model or not base or (not key and provider != "自定义兼容服务"):
             return
         ticket = object()
-        self.pending[ticket] = (self.studio.bound, self.studio.session_id, fingerprint, provider)
+        self.pending[ticket] = (self.studio.bound, self.studio.session_id, fingerprint, update)
 
         def work():
             try:
@@ -65,9 +65,7 @@ class ErrorAssistant(QObject):
         if origin is None or self.studio.bound is not origin[0] or self.studio.session_id != origin[1]:
             return
         if answer:
-            self.studio.say(origin[3] + " · 错误解析", answer)
-        else:
-            self.studio.say("错误解析 · 本地", "模型暂时未返回解释，可以先按上面的建议核对。")
+            origin[3](answer)
 
 
 class WorkspaceWarnings(QObject):

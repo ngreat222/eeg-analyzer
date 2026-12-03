@@ -346,7 +346,7 @@ def ica_review(app, folder):
 
 
 def tfr_parameter_recovery(app, folder):
-    """Recover from a negative baseline on fixed epochs through the visible chat workflow."""
+    """Export pooled fixed epochs, then recover an explicitly incompatible relative baseline."""
     from PySide6.QtCore import QSettings, QTimer, Qt
     from PySide6.QtWidgets import QDialogButtonBox, QListWidget
     from . import compat
@@ -385,6 +385,20 @@ def tfr_parameter_recovery(app, folder):
 
     advance = ("continue_record_workflow", {})
     inspect = ("work_window", {"action":"inspect"})
+    def reply(i, name, args):
+        message = {"role":"assistant", "content":None, "tool_calls":[{"id":f"tfr-{i}", "type":"function",
+                   "function":{"name":name, "arguments":json.dumps(args)}}]}
+        return io.BytesIO(json.dumps({"choices":[{"message":message}]}).encode())
+
+    default_calls = []
+    def default_model(request, **_):
+        body = json.loads(request.data)
+        available = {spec["function"]["name"] for spec in body["tools"]}
+        name, args = advance if default_calls else ("run_record_workflow", {"analysis":"时频"})
+        assert name in available and len(default_calls) < 5, (name, available)
+        default_calls.append(name)
+        return reply(len(default_calls), name, args)
+
     sequence = [("run_record_workflow", {"analysis":"时频"}), edit({"最高频率Hz":18}),
                 advance, advance, advance, ("stop_record_workflow", {"reason":"先核对分段的时间范围"}),
                 inspect, ("work_window", {"action":"open", "target":"时频", "value":"频率与时间"}),
@@ -427,7 +441,7 @@ def tfr_parameter_recovery(app, folder):
             assert "未知基线参数" in receipts[-1]["error"], receipts[-1]
             params = receipts[-1]["可调步骤参数"]["时频"]
             assert params["基线起点秒"] == -.4 and params["显示起点秒"] == -.2
-            assert params["条件"] == receipts[3]["事件条件"] == ["片段"]
+            assert params["条件"] == [] and receipts[3]["事件条件"] == ["片段"]
         name, args = sequence[i]
         if i == 11:
             button = next(c for c in visible["控件"] if c["操作"] == "press" and c["名称"] == "运行时频分析")
@@ -436,9 +450,7 @@ def tfr_parameter_recovery(app, folder):
             assert receipts[-1]["下一步"] == "报告" and receipts[-1]["记录"] == rec.id and receipts[-1]["图表"]
         assert name in available, (i, name, available, receipts[-1:])
         offered.append(name)
-        message = {"role":"assistant", "content":None, "tool_calls":[{"id":f"tfr-{i}", "type":"function",
-                   "function":{"name":name, "arguments":json.dumps(args)}}]}
-        return io.BytesIO(json.dumps({"choices":[{"message":message}]}).encode())
+        return reply(i, name, args)
 
     def decide():
         dialog = app.activeModalWidget()
@@ -478,6 +490,23 @@ def tfr_parameter_recovery(app, folder):
         assert panel.send.isEnabled(), "等待时频工作流超时"
 
     try:
+        assert page.normalization.currentText() == "自动"
+        with patch.object(panel, "connection", return_value=("test", "DeepSeek", "test", "http://localhost/biap-test")), \
+                patch.object(workbench, "urlopen", default_model):
+            send("按当前记录从预处理做到时频，直接使用默认参数并导出报告。")
+        default_report = Path(panel.trace[-1][1]["已导出"])
+        assert default_report.is_file() and any((default_report.parent / "图").glob("*.png"))
+        _, pooled = window.pages["报告"].displayed_items[-1]
+        assert pooled.kind == "时频" and pooled.params["条件"] == "全部保留分段"
+        assert pooled.params["计量"] == "绝对功率" and "基线" not in pooled.params
+        assert pooled.arrays["tfr_全部保留分段"].shape[0] == len(project.epochs(project.subjects[0].name))
+        default_html = default_report.read_text(encoding="utf-8")
+        assert "绝对功率" in default_html and "全部保留分段" in default_html and rec.id in default_html
+        assert not previews
+
+        window.goto("时频")
+        page.normalization.setCurrentText("相对基线")
+        window.goto("预处理", rec.id)
         with patch.object(panel, "connection", return_value=("test", "DeepSeek", "test", "http://localhost/biap-test")), \
                 patch.object(workbench, "urlopen", model):
             send("按当前记录从预处理做到时频，检查每一步并导出报告。")
@@ -499,13 +528,14 @@ def tfr_parameter_recovery(app, folder):
         assert parameters["显示起点秒"] == page.w0.value() == 0 and parameters["显示终点秒"] == page.w1.value() == 1.75
         assert parameters["最高频率Hz"] == page.f1.value() == 20 and "未知基线参数" not in saved
         _, result = window.pages["报告"].displayed_items[-1]
-        assert result.kind == "时频" and result.params["基线"] == "0.0–0.2 s（dB）" and result.params["条件"] == "片段"
+        assert result.kind == "时频" and result.params["基线"] == "0.0–0.2 s（dB）" and result.params["条件"] == "全部保留分段"
         assert result.arrays["freqs"][-1] == 20 and tuple(result.arrays["times"][[0,-1]]) == (0, 1.75)
         assert len(completed_files) == 2 and all(path.stat().st_mtime_ns == t for path, t in completed_files.items())
         report = Path(panel.trace[-1][1]["已导出"])
+        assert report != default_report and default_report.is_file()
         html = report.read_text(encoding="utf-8")
         assert "0.0–0.2 s（dB）" in html and rec.id in html and any((report.parent / "图").glob("*.png"))
-        return "流程暂停时助手能读取当前记录、打开时频参数页，采用修正后可读回基线；沿用已完成分段并导出真实时频图及 HTML"
+        return "默认设置合并单条件记录的全部分段并导出绝对功率；指定无效基线后暂停，预览并接受修正，沿用已完成分段另存相对功率图与报告"
     finally:
         timer.stop()
         window.close()

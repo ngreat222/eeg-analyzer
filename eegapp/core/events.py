@@ -10,7 +10,6 @@ import re
 import unicodedata
 
 import numpy as np
-import pandas as pd
 
 COLS = ["onset", "duration", "description"]
 TABLE_FILTER = "表格 (*.csv *.tsv *.txt *.xlsx *.xls);;所有文件 (*)"
@@ -60,11 +59,13 @@ def time_list(text):
 
 # ---------------------------------------------------------------- 基本
 def empty():
+    import pandas as pd
     return pd.DataFrame({"onset": pd.Series(dtype=float), "duration": pd.Series(dtype=float),
                          "description": pd.Series(dtype=str)})
 
 
 def make(onsets, names, durations=None):
+    import pandas as pd
     n = len(onsets)
     df = pd.DataFrame({"onset": np.asarray(onsets, float),
                        "duration": np.zeros(n) if durations is None else np.asarray(durations, float),
@@ -81,10 +82,12 @@ def tidy(df):
 
 
 def merge(a, b):
+    import pandas as pd
     return tidy(pd.concat([a, b], ignore_index=True)) if len(a) else tidy(b)
 
 
 def load(path):
+    import pandas as pd
     if not path or not os.path.exists(path):
         return empty()
     df = pd.read_csv(path, dtype=str, keep_default_na=False)
@@ -127,6 +130,7 @@ def wave_rows(raw):
 
 def wave_edits(table, opened, edited):
     """Preserve extra columns and rows outside the visible time range when saving plot edits."""
+    import pandas as pd
     table = tidy(table)
     original = {i: (start, dur, name) for i, start, dur, name in opened}
     observed = {i for i, *_ in edited if i is not None}
@@ -177,6 +181,7 @@ def fmt_value(v):
 
 # ---------------------------------------------------------------- 从表格导入
 def read_table(path, skip=0):
+    import pandas as pd
     ext = os.path.splitext(path)[1].lower()
     if ext in (".xlsx", ".xls"):
         df = pd.read_excel(path, skiprows=skip)
@@ -213,6 +218,7 @@ def column_unit(name):
 
 def guess_columns(df):
     """猜哪一列是时间、事件名、时长。"""
+    import pandas as pd
     cols = list(df.columns)
     low = [unicodedata.normalize("NFKC", c).strip().lower() for c in cols]
     sample = df.head(100)
@@ -241,6 +247,7 @@ def guess_columns(df):
 
 def table_to_events(tab, spec, sfreq, rec_start_unix=None, rec_duration=None, log=print):
     """spec: dict(time_col, label_col, dur_col, unit, offset)。返回事件表。"""
+    import pandas as pd
     if spec.get("time_col") not in tab.columns:
         raise ValueError("请选择表格中的起始时间列")
     unit = spec.get("unit", "秒")

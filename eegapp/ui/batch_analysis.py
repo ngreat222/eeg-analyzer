@@ -148,6 +148,11 @@ class BatchParameters(QDialog):
         self.conditions.setVisible(not self.auto.isChecked())
         self.auto.toggled.connect(self.conditions.setHidden)
         form.addRow(self.conditions)
+        self.pool_tfr = checkbox("合并本条数据的全部保留分段，生成一张时频图", settings.pool_tfr)
+        if "时频" in methods:
+            form.addRow("时频输入", self.pool_tfr)
+        else:
+            self.pool_tfr.hide()
         self.channels = line(settings.channels, "自动选择通道，也可输入通道名")
         choose = btn("选通道", self.select_channels)
         choose.setEnabled(bool(self.names))
@@ -182,11 +187,11 @@ class BatchParameters(QDialog):
 
     def accept(self):
         conditions = () if self.auto.isChecked() else tuple(self.conditions.checked())
-        if not self.auto.isChecked() and not conditions:
+        if not self.auto.isChecked() and not conditions and ("ERP" in self.methods or not self.pool_tfr.isChecked()):
             self.error.setText("请勾选条件，或使用各条数据的全部条件。")
             return
         ends = [tuple(x.value() for x in pair) for pair in (self.metric, self.baseline, self.freq, self.band)]
-        self.settings = BatchSettings(self.channels.text().strip(), conditions, *ends)
+        self.settings = BatchSettings(self.channels.text().strip(), conditions, *ends, pool_tfr=self.pool_tfr.isChecked())
         try:
             self.settings.validate(self.methods)
         except ValueError as exc:
@@ -300,6 +305,8 @@ class BatchAnalysisPage(BasePage):
         details = ["、".join(s.conditions) or "各条数据的全部条件", s.channels or "自动选通道",
                    f"指标时间窗 {s.metric_win[0]:g} 至 {s.metric_win[1]:g} s"]
         if "时频" in methods:
+            if s.pool_tfr:
+                details.append("时频合并全部保留分段")
             details.append(f"基线 {s.baseline[0]:g} 至 {s.baseline[1]:g} s")
         self.parameters_text.setText("　·　".join(details))
 

@@ -175,6 +175,7 @@ class Worker(QThread):
     workflow_requested = Signal(object)
     workspace_requested = Signal(object)
     view_requested = Signal(object)
+    team_validating = Signal(object)
 
     def workflow_call(self, op, data=None):
         return self._ui_request(self.workflow_requested, op, data)
@@ -212,14 +213,30 @@ class Worker(QThread):
         self.partial_result = ([], [])
         self.retry_cancel = None
         self.reported_objects = set(args[1])
+        self.team_capture = None
+        self.team_connections = {}
+        self.team_result = None
+        self.team_resume_summary = None
+        self.team_execution = False
+        self.team_executing = False
+        self.team_window_started = False
 
     def run(self):
         def notify(event):
-            if event.get("phase") == "start":
+            if event.get("phase") == "start" and not event.get("tool", "").startswith("team_"):
                 self.started_tools = True
             self.progress.emit(event)
         try:
-            self.result.emit(engine.discuss(*self.args, progress=notify, cancelled=self.isInterruptionRequested))
+            if self.team_capture is not None:
+                from . import agent_team_panel
+                if self.team_resume_summary is None:
+                    result = agent_team_panel.run_review(self, notify)
+                else:
+                    self.team_executing = True
+                    result = agent_team_panel.execute(self, self.team_resume_summary, notify)
+            else:
+                result = engine.discuss(*self.args, progress=notify, cancelled=self.isInterruptionRequested)
+            self.result.emit(result)
         except engine.ModelRequestError as exc:
             self.partial_result = exc.proposals, exc.trace
             self.error.emit(str(exc))
@@ -245,6 +262,8 @@ class Studio(QMainWindow):
         self.worker = None
         self.workflow = None
         self.previous_workflow = None
+        self.team_continuation = None
+        self.team_reviews = {}
         self.desktop = None
         self.review_links = []
         self.trace = []
@@ -314,6 +333,8 @@ class Studio(QMainWindow):
         more = QPushButton("更多")
         menu = QMenu(more)
         if host:
+            from . import agent_team_models
+            menu.addAction("协作模型…", lambda: agent_team_models.configure(self))
             menu.addAction("运行当前记录到导出…", self.draft_record_workflow)
             menu.addAction("核对已保存参数", self.show_saved_parameters)
         if sys.platform == "win32":
@@ -373,6 +394,20 @@ class Studio(QMainWindow):
         compose = QVBoxLayout(box)
         compose.setContentsMargins(10, 8, 10, 8)
         compose.setSpacing(5)
+        if host:
+            mode_row = QHBoxLayout()
+            self.team_mode = QComboBox()
+            self.team_mode.setObjectName("AssistantTeamMode")
+            self.team_mode.setAccessibleName("助手模式")
+            self.team_mode.addItem("单助手", "single")
+            self.team_mode.addItem("多智能体", "team")
+            self.team_mode.setToolTip("两个智能体独立检查，再由协调助手汇总。默认共用当前模型，可在「更多 → 协作模型」分别选择。")
+            mode_row.addWidget(self.team_mode)
+            mode_row.addStretch()
+            self.cancel_team = button("停止本次协作", self.stop_team)
+            self.cancel_team.hide()
+            mode_row.addWidget(self.cancel_team)
+            compose.addLayout(mode_row)
         self.attachbar = QWidget()
         chiprow = QHBoxLayout(self.attachbar)
         chiprow.setContentsMargins(0, 0, 0, 0)
@@ -433,6 +468,9 @@ class Studio(QMainWindow):
         row.addWidget(button("撤销上次", self.revert))
         row.addWidget(button("采用勾选项", self.accept, True))
         lay.addLayout(row)
+        self.apply_team_continue = button("确认本轮选择并继续原任务", self.confirm_team)
+        self.apply_team_continue.hide()
+        lay.addWidget(self.apply_team_continue)
         self.inspector = Inspector(self, self.library, self.review)
         self.splitter.addWidget(self.inspector)
         self.splitter.setStretchFactor(0, 3)
@@ -550,9 +588,12 @@ class Studio(QMainWindow):
         self.loading_chat = True
         self.save_timer.stop()
         self.stop_workflow()
+        self.forget_team_continuation()
         self.previous_workflow = None
         self.stop_desktop()
         if self.worker is not None:
+            if self.worker.team_capture is not None:
+                self.worker.requestInterruption()
             self.worker.bound = object()
         self.toggle_library(False)
         self.close_inspector()
@@ -566,6 +607,7 @@ class Studio(QMainWindow):
             if session["chat"] is not self.chat:
                 session["chat"].deleteLater()
         self.sessions.clear()
+        self.team_reviews.clear()
         self.entries = []
         self.bound=self.host.project
         self.event_refs={}
@@ -763,16 +805,17 @@ class Studio(QMainWindow):
         self.prefs.setValue(group + "/remember", remember)
         self.prefs.setValue(group + "/saved", saved)
 
-    def connection(self):
-        url, model, env = engine.PROVIDERS[self.provider]
-        base = credentials.normalize_url(self.prefs.value(self.provider+"/url",url))
-        group = "credentials/" + credentials.credential_id(self.provider, base)
-        key = self.keys.get((self.provider, base), "")
+    def connection(self, provider=None):
+        provider = provider or self.provider
+        url, model, env = engine.PROVIDERS[provider]
+        base = credentials.normalize_url(self.prefs.value(provider+"/url",url))
+        group = "credentials/" + credentials.credential_id(provider, base)
+        key = self.keys.get((provider, base), "")
         if not key and self.prefs.value(group + "/saved", False, type=bool):
-            key = credentials.read_key(self.provider, base)
+            key = credentials.read_key(provider, base)
         if not key and env and base == credentials.normalize_url(url):
             key = os.environ.get(env, "")
-        return key,self.provider,self.prefs.value(self.provider+"/model",model),base
+        return key,provider,self.prefs.value(provider+"/model",model),base
 
     def sync_refs(self):
         self.chat_changed()
@@ -984,11 +1027,13 @@ class Studio(QMainWindow):
         self.entries = saved.get("entries", [])
         self.history = saved.get("history", [])
         self.edit.setPlainText(saved.get("draft", ""))
-        for event in self.entries:
+        for event, technical in self._history_for_display(self.entries):
             if event["kind"] == "message":
-                self.chat.message(event["who"], event["text"], markdown=event["who"] in engine.PROVIDERS)
+                self.chat.message(event["who"], event["text"], markdown=event["who"] in engine.PROVIDERS or event["who"] == "协作助手")
             elif event["kind"] == "tools":
                 self.chat.restored_activity(event["lines"])
+            elif event["kind"] == "diagnostic":
+                self.chat.diagnostic(event, technical)
             elif event["kind"] == "refs":
                 self.chat.message("本轮引用", " · ".join(event["names"]))
         if saved.get("pending"):
@@ -1006,6 +1051,44 @@ class Studio(QMainWindow):
         self.sync_refs()
         self.chat.setVisible(bool(self.entries or missing or saved.get("pending")))
         self.welcome.setVisible(self.chat.isHidden())
+
+    @staticmethod
+    def _history_for_display(entries):
+        """Render diagnostics from older releases without rewriting the saved transcript."""
+        from ..core.error_explanation import classify
+        authors = {"请求失败", "错误解析 · 本地", *(name + " · 错误解析" for name in engine.PROVIDERS)}
+        pos = 0
+        while pos < len(entries):
+            event = entries[pos]
+            pos += 1
+            if event.get("kind") != "message" or event.get("who") not in authors:
+                yield event, ""
+                continue
+            messages = [event]
+            while pos < len(entries):
+                next_event = entries[pos]
+                who = next_event.get("who")
+                if next_event.get("kind") != "message" or who not in authors or who == "请求失败":
+                    break
+                messages.append(next_event)
+                pos += 1
+            text = "\n\n".join(m["who"] + "\n" + m["text"] for m in messages)
+            stage = "模型请求" if event["who"] == "请求失败" else "助手操作"
+            issue = classify(stage, text)
+            yield dict(kind="diagnostic", stage="上次" + stage, symptom=issue.symptom, action=issue.next_step), text
+
+    def record_diagnostic(self, issue, technical):
+        self.welcome.hide()
+        self.chat.show()
+        event = dict(kind="diagnostic", stage=issue.stage, symptom=issue.symptom, action=issue.next_step)
+        self.entries.append(event)
+        update = self.chat.diagnostic(event, safe_text(technical, self.keys.values())[:2000])
+        self.chat_changed()
+        def received(note):
+            event["model_note"] = note
+            update(note)
+            self.chat_changed()
+        return received
 
     def chat_changed(self):
         if self.loading_chat:
@@ -1145,7 +1228,9 @@ class Studio(QMainWindow):
             return self.warn("请等本轮请求结束。")
         self.error_guide.invalidate()
         self.previous_workflow = None
+        self.forget_team_continuation()
         self.toggle_library(False)
+        self.team_reviews.clear()
         self.stop_desktop()
         self.history.clear()
         self.chat.clear()
@@ -1189,8 +1274,9 @@ class Studio(QMainWindow):
             return
         self.loading_chat = True
         self.stop_desktop()
+        self.forget_team_continuation()
         self.close_inspector()
-        fields = ("chat", "entries", "event_refs", "record_sources", "refs", "files", "ica_dirs", "history", "trace", "proposals",
+        fields = ("chat", "entries", "event_refs", "record_sources", "refs", "files", "ica_dirs", "history", "trace", "proposals", "team_reviews",
                   "review_links", "previous_workflow", "undo")
         archive = {name: getattr(self, name) for name in fields}
         archive.update(draft=self.edit.toPlainText(), visible=not self.chat.isHidden(),
@@ -1211,6 +1297,7 @@ class Studio(QMainWindow):
             self.chat.viewport().installEventFilter(self)
             self.refs, self.ica_dirs, self.history, self.trace = [], [], [], []
             self.files, self.proposals, self.review_links, self.undo = {}, [], [], []
+            self.team_reviews = {}
             self.entries, self.event_refs, self.record_sources = [], {}, {}
             self.previous_workflow = None
         self.message_layout.insertWidget(self.message_layout.indexOf(self.welcome)+1, self.chat, 3)
@@ -1504,7 +1591,7 @@ class Studio(QMainWindow):
     def say(self,who,text):
         self.welcome.hide()
         self.chat.show()
-        self.chat.message(who, text, markdown=who in engine.PROVIDERS)
+        self.chat.message(who, text, markdown=who in engine.PROVIDERS or who == "协作助手")
         self.entries.append(dict(kind="message", who=who, text=text))
         if who == "你":
             index = self.threads.currentIndex()
@@ -1515,9 +1602,20 @@ class Studio(QMainWindow):
                 self.update_thread_heading()
         self.chat_changed()
 
-    def submit(self):
-        q=self.edit.toPlainText().strip()
+    def submit(self, checked=False, *, continuation=None):
+        q = continuation["question"] if continuation else self.edit.toPlainText().strip()
         if not q or not self.send.isEnabled(): return
+        if continuation is None and self.team_continuation and engine.requested_workflow_resume(q):
+            pending = self.team_continuation
+            if pending.get("epoch_action"):
+                self.warn("请先选择本次要使用的分段来源。可以打开预处理，也可以在有分段时点击「使用已有分段继续」。")
+                return
+            if self.continue_team(pending):
+                self.edit.clear()
+            return
+        team_mode = bool(self.host and self.team_mode.currentData() == "team")
+        if team_mode and not self.bound:
+            return self.warn("请先打开项目并选中一条记录，再启动多智能体协作。")
         checkpoint = None
         if self.previous_workflow and q.rstrip("。！!") in ("停止任务", "停止工作流", "取消任务", "不继续了"):
             self.previous_workflow.cancel()
@@ -1535,24 +1633,29 @@ class Studio(QMainWindow):
                 return
         try:
             connection = self.connection()
-            key_optional = (self.provider == "自定义兼容服务"
-                            and ((self.provider, connection[3]) in self.keys
-                                 or self.prefs.contains(self.provider+"/model")))
-            if not connection[0] and not key_optional:
-                if not self.configure():
-                    return
-                connection = self.connection()
+            if team_mode or continuation:
+                from . import agent_team_models
+                team_connections = agent_team_models.connections(self, connection)
+                connection = team_connections["team_coordinator"]
+            else:
+                key_optional = (self.provider == "自定义兼容服务"
+                                and ((self.provider, connection[3]) in self.keys
+                                     or self.prefs.contains(self.provider+"/model")))
+                if not connection[0] and not key_optional:
+                    if not self.configure():
+                        return
+                    connection = self.connection()
         except (credentials.VaultError, ValueError) as exc:
             return self.warn(f"{exc} 请在「模型连接」中检查这个服务。")
-        if not connection[0] and self.provider != "自定义兼容服务":
+        if not connection[0] and connection[1] != "自定义兼容服务":
             return self.warn("请在模型连接里填写该服务的 API Key。")
         bound = self.bound
         if bound:
             try: self.current_snapshot()
             except Exception as exc: return self.warn(exc)
-        provider = self.provider
+        provider = connection[1]
         state=deepcopy(self.state)
-        if self.desktop:
+        if self.desktop and not (team_mode or continuation):
             if self.desktop.connection != connection[1:]:
                 self.stop_desktop()
                 return self.warn("模型连接已更改，请重新选择要授权的窗口。")
@@ -1574,10 +1677,6 @@ class Studio(QMainWindow):
                 except ValueError as exc:
                     self.edit.setPlainText(q)
                     return self.warn(exc)
-        self.toggle_library(False)
-        self.edit.clear()
-        self.say("你",q)
-        self.turn_cards()
         args=(state,list(self.refs),list(self.history),q,*connection)
         worker=Worker(args)
         if self.host is not None:
@@ -1589,6 +1688,29 @@ class Studio(QMainWindow):
                                        "可打开页面":{key:NAV_TEXT.get(key, key) for key in self.host.pages}}
             state["work_window"] = worker.work_window
             worker.workspace_requested.connect(self.dispatch_workspace)
+        if team_mode or continuation:
+            from . import agent_team_bridge, agent_team_panel
+            try:
+                if continuation:
+                    gate = continuation["gate"]
+                    gate.validate(self)
+                    worker.team_resume_summary = continuation["summary"]
+                else:
+                    gate = agent_team_bridge.capture(self, state, list(self.refs), q)
+                    worker.team_connections = team_connections
+                worker.team_capture = gate
+                worker.team_execution = agent_team_panel.execution_requested(q, self.refs)
+                worker.team_validating.connect(self.validate_team)
+            except (ValueError, KeyError, OSError, credentials.VaultError) as exc:
+                return self.warn(str(exc))
+        self.forget_team_continuation()
+        self.toggle_library(False)
+        if not continuation:
+            self.edit.clear()
+        self.say("你", "按当前已保存的选择继续原任务" if continuation else q)
+        if continuation and continuation.get("epoch_action"):
+            self.say("工作窗口", "已选择使用已有分段。本次分析使用这份分段创建时的 ICA 标记。")
+        self.turn_cards()
         if bound:
             records = state["local_records"]
             state["read_events"] = lambda rid: bridge.event_table(bound, records[rid][1])
@@ -1601,6 +1723,8 @@ class Studio(QMainWindow):
                 self.say("工作窗口", f"继续 {self.workflow.rid} · 下一步是{checkpoint['下一步']}。")
             else:
                 self.workflow = RecordWorkflow(self, current_record(self.host), q)
+                if continuation and continuation.get("epoch_action"):
+                    self.workflow.use_reviewed_epochs(continuation["gate"])
                 if engine.requested_record_run(q) or engine.requested_single_step(q, self.refs):
                     self.previous_workflow = None
             if self.workflow.ref_records:
@@ -1611,6 +1735,10 @@ class Studio(QMainWindow):
         worker.image_dirs = list(self.ica_dirs)
         self.worker=worker
         self.send.setEnabled(False)
+        if self.host:
+            self.team_mode.setEnabled(False)
+            self.cancel_team.setEnabled(True)
+            self.cancel_team.setVisible(worker.team_capture is not None)
         worker.bound = bound
         worker.question = q
         worker.provider = provider
@@ -1621,12 +1749,107 @@ class Studio(QMainWindow):
         worker.finished.connect(self.finished)
         worker.start()
 
+    def stop_team(self):
+        worker = self.worker
+        if worker and worker.isRunning() and worker.team_capture is not None:
+            worker.requestInterruption()
+            if self.workflow:
+                self.workflow.cancel()
+            self.cancel_team.setEnabled(False)
+
+    def validate_team(self, request):
+        reply, = request
+        worker = self.sender()
+        try:
+            if worker is not self.worker or worker.bound is not self.bound or worker.isInterruptionRequested():
+                raise ValueError("协作已停止或项目已切换。")
+            worker.team_capture.validate(self)
+            reply.put(True)
+        except Exception as exc:
+            reply.put(exc)
+
+    def forget_team_continuation(self):
+        if self.team_continuation is not None:
+            self.team_continuation["button"].setEnabled(False)
+            if self.team_continuation.get("epoch_action"):
+                self.team_continuation["epoch_action"].setEnabled(False)
+            self.team_continuation = None
+            self.apply_team_continue.hide()
+
+    def continue_team(self, pending):
+        if self.team_continuation is not pending or not self.send.isEnabled():
+            return False
+        if pending.get("missing_epochs"):
+            self.warn("当前记录尚无可用分段。请先完成预处理和分段，再发起分析。")
+            return False
+        if list(self.refs) != pending["refs"]:
+            self.warn("引用已变化，请按新的引用重新发起协作。")
+            return False
+        if any(p.get("_team_review") == pending["id"] and self.pending.item(i).checkState() != Qt.Unchecked
+               for i, p in enumerate(self.proposals)):
+            self.open_review()
+            self.warn("有已勾选但尚未采用的建议。请在预览中点击「确认本轮选择并继续原任务」。")
+            return False
+        self.submit(continuation=pending)
+        return self.team_continuation is not pending
+
+    def confirm_team(self):
+        pending = self.team_continuation
+        if pending is None or not self.send.isEnabled():
+            return
+        picked = any(p.get("_team_review") == pending["id"] and self.pending.item(i).checkState() != Qt.Unchecked
+                     for i, p in enumerate(self.proposals))
+        if picked and not self.accept(only_team=pending["id"]):
+            return
+        if picked and pending.get("epoch_action"):
+            return
+        self.continue_team(pending)
+
+    def offer_existing_epochs(self, pending):
+        from .agent_team_panel import execution_plan
+        steps = [step for step, _ in execution_plan(pending["question"], pending["refs"])]
+        if (pending.get("epoch_action") or "分段" in steps or
+                not any(step in bridge.ANALYSIS for step in steps)):
+            return
+        epoch_path = pending["gate"].epoch_path
+        pending["missing_epochs"] = not (epoch_path and Path(epoch_path).is_file())
+        if pending["missing_epochs"]:
+            self.say("工作窗口", "新的 ICA 排除标记已保存。当前记录尚无可用分段，请先重新预处理并分段，再发起分析。")
+            pending["button"].setEnabled(False)
+            self.apply_team_continue.hide()
+        else:
+            self.say("工作窗口", "新的 ICA 排除标记已保存。已有分段保留创建时的信号。要让新标记体现在分析结果中，请重新预处理并分段。")
+            label = "使用已有分段继续（不含新标记）"
+            pending["button"].setText(label)
+            self.apply_team_continue.setText(label)
+        def open_preprocessing():
+            if self.team_continuation is pending and self.host.project is self.bound:
+                self.host.work_action.setChecked(True)
+                self.host.goto("预处理", pending["gate"].rid)
+        pending["epoch_action"] = self.chat.action_button("打开这条记录的预处理", open_preprocessing)
+
+    def check_team_execution(self, worker):
+        capture = worker.team_capture
+        if capture is None:
+            return
+        if worker.isInterruptionRequested():
+            raise ValueError("协作已停止。")
+        if not worker.team_window_started:
+            capture.validate(self)
+            worker.team_window_started = True
+        else:
+            from .record_workflow import current_record
+            active = current_record(self.host)
+            if active is not None and active != capture.rid:
+                raise ValueError("工作窗口已切换记录，请回到原记录并重新发起协作。")
+
     def dispatch_workspace(self, request):
         args, reply = request
         worker = self.sender()
         try:
             if worker is not self.worker or worker.bound is not self.host.project or worker.isInterruptionRequested():
                 raise ValueError("任务已停止或项目已切换。")
+            self.check_team_execution(worker)
             workflow = self.workflow
             if workflow and workflow.analysis and workflow.index < len(workflow.stages):
                 workflow.operate_window(worker.workspace, args, reply)
@@ -1638,6 +1861,11 @@ class Studio(QMainWindow):
     def dispatch_workflow(self, request):
         if self.sender() is not self.worker or not self.workflow or self.worker.bound is not self.bound:
             request[2].put(ValueError("该任务已结束或项目已切换。"))
+            return
+        try:
+            self.check_team_execution(self.worker)
+        except (ValueError, KeyError, OSError) as exc:
+            request[2].put(exc)
             return
         self.workflow.dispatch(*request)
 
@@ -1709,8 +1937,6 @@ class Studio(QMainWindow):
             if worker.retry_cancel is not None:
                 worker.retry_cancel.hide()
             worker.activity.record(event)
-            if event["phase"] == "error":
-                self.error_guide.report("助手操作", event["result"].get("error", ""), remote=False)
             if event["phase"] in ("done", "error") and worker.activity.entries:
                 if not self.entries or self.entries[-1]["kind"] != "tools":
                     self.entries.append({"kind": "tools", "lines": []})
@@ -1742,15 +1968,52 @@ class Studio(QMainWindow):
             return
         worker.activity.finish()
         answer, proposals, trace = out
-        self.say(worker.provider, answer)
+        team = worker.team_result
+        if worker.team_capture is not None and worker.isInterruptionRequested() and not worker.team_executing:
+            self.say("协作已停止", "本轮没有写入修改。")
+            return
+        if team is not None and not worker.team_executing:
+            capture = worker.team_capture
+            try:
+                capture.validate(self)
+            except (ValueError, KeyError, OSError) as exc:
+                self.say("需要重新复核", str(exc))
+                return
+            review_id = new_id()
+            if proposals:
+                self.team_reviews[review_id] = capture
+                for p in proposals:
+                    p["_team_review"] = review_id
+        failed = trace[-1][1] if trace and trace[-1][0] == "执行提示" else None
+        if failed:
+            if team is not None:
+                self.say("协作助手", team.answer)
+            self.error_guide.report(failed["步骤"], failed["原始提示"])
+        else:
+            self.say("协作助手" if worker.team_capture is not None else worker.provider, answer)
+            if team is not None:
+                self.entries[-1].update(review_record=worker.team_capture.rid, review_fit=worker.team_capture.fit)
         self.history.extend([{"role":"user","content":worker.question},{"role":"assistant","content":answer}])
         self.trace.extend(trace)
         self.add_proposals(proposals)
+        if team is not None:
+            capture = worker.team_capture
+            if capture.images:
+                from .agent_team_panel import show_evidence
+                self.chat.action_button("查看本轮 ICA 原图", lambda: show_evidence(self, capture))
+            if (worker.team_execution and not worker.team_executing and not team.needs_input
+                    and (proposals or team.disagreements)):
+                pending = dict(id=review_id, gate=capture, question=worker.question, summary=team.answer,
+                               refs=list(worker.args[1]))
+                pending["button"] = self.chat.action_button("按当前已保存的选择继续原任务", lambda: self.continue_team(pending))
+                self.team_continuation = pending
+                self.apply_team_continue.setText("确认本轮选择并继续原任务")
+                self.apply_team_continue.setVisible(bool(proposals))
 
     def on_request_error(self, msg):
         worker = self.sender()
         if worker is self.worker and worker.bound is self.bound:
-            stopped = msg == "已停止等待模型回复。"
+            stopped = worker.isInterruptionRequested() or msg == "已停止等待模型回复。"
             worker.activity.finish(error=not stopped)
             if worker.started_tools:
                 proposals, trace = worker.partial_result
@@ -1761,11 +2024,14 @@ class Studio(QMainWindow):
                 self.add_proposals(proposals)
             elif not self.edit.toPlainText().strip():
                 self.edit.setPlainText(worker.question)
-            self.say("已停止" if stopped else "请求失败", msg)
-            if not stopped:
+            if stopped:
+                self.say("已停止", "本次任务已停止。")
+            else:
                 self.error_guide.report("模型请求", msg, remote=False)
 
     def finished(self):
+        if self.sender() is not self.worker:
+            return
         if self.workflow and self.workflow.analysis and self.worker.bound is self.bound:
             if self.worker.isInterruptionRequested():
                 self.workflow.cancel()
@@ -1775,6 +2041,9 @@ class Studio(QMainWindow):
         self.workflow_pause.setChecked(False)
         self.stop_desktop()
         self.send.setEnabled(True)
+        if self.host:
+            self.team_mode.setEnabled(True)
+            self.cancel_team.hide()
         self.flush_conversation()
 
     def demo(self):
@@ -1916,6 +2185,10 @@ class Studio(QMainWindow):
         if p["kind"] == "ica":
             change = "保留 → 标记排除" if p["after"] else "标记排除 → 保留"
             self.tabs.addTab(self.text_view(f"{p['name']}\n{change}\n\n{p['reason']}\n\n采用后更新去除成分列表。运行预处理时使用选定的排除列表。"), "排除建议")
+            gate = self.team_reviews.get(p.get("_team_review"))
+            if gate and p.get("image_ref") in gate.images:
+                from .agent_team_panel import evidence_page
+                self.tabs.addTab(evidence_page(gate.images, p["image_ref"]), "成分原图")
             return
         if p["kind"] == "table":
             before, after = p["before"], p["after"]
@@ -1948,8 +2221,9 @@ class Studio(QMainWindow):
             self.update_review_links()
             self.preview(self.pending.currentRow())
 
-    def accept(self):
-        indexes=[i for i in range(self.pending.count()) if self.pending.item(i).checkState()!=Qt.Unchecked]
+    def accept(self, checked=False, *, only_team=None):
+        indexes=[i for i, p in enumerate(self.proposals) if self.pending.item(i).checkState()!=Qt.Unchecked
+                 and (only_team is None or p.get("_team_review") == only_team)]
         if not indexes: return self.warn("请先勾选需要采用的建议。")
         try:
             chosen = []
@@ -1969,6 +2243,9 @@ class Studio(QMainWindow):
             if self.bound:
                 if self.host.project is not self.bound or any(p.get("project_folder")!=self.bound.folder for p in chosen):
                     raise ValueError("项目已切换，请重新生成建议")
+                review_ids = {p["_team_review"] for p in chosen if "_team_review" in p}
+                for review_id in review_ids:
+                    self.team_reviews[review_id].validate(self)
                 correction = next((p for p in chosen if p["kind"] == "ica"), None)
                 restore = None
                 if correction:
@@ -1977,6 +2254,15 @@ class Studio(QMainWindow):
                     restore = dict(auto=not page.excl.text().strip(), marks=sorted(page.marked_components()),
                                    identity=rec.reviewed_ica)
                 self.write_project(chosen)
+                for review_id in review_ids:
+                    try:
+                        self.team_reviews[review_id].after_apply(self)
+                    except (KeyError, ValueError, OSError) as exc:
+                        self.forget_team_continuation()
+                        self.say("需要重新复核", f"选中的修改已保存。{exc}")
+                if self.team_continuation and any(p["kind"] == "ica" and
+                        p.get("_team_review") == self.team_continuation["id"] for p in chosen):
+                    self.offer_existing_epochs(self.team_continuation)
                 inverse=[dict(p,before=p["after"],after=p["before"],base=engine.stamp(p["after"])) for p in reversed(chosen)]
                 for change in inverse:
                     change.pop("event_source", None)
@@ -2016,6 +2302,7 @@ class Studio(QMainWindow):
         self.say("当前项目" if self.bound else "工作副本",msg)
         self.chat.action_button("撤销上一次修改", self.revert)
         self.history.append({"role":"user","content":msg})
+        return True
 
     def write_project(self, chosen, *, record_analysis=None):
         bridge.apply_selected(self.host,chosen,self.state["tables"], record_analysis=record_analysis)

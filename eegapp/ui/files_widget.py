@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFi
                                QFormLayout, QListWidget, QMessageBox, QVBoxLayout, QWidget)
 
 from ..core import arrays
+from .file_locations import desktop_folder
 from .common import button, combo, hrow, line, note
 
 
@@ -26,7 +27,7 @@ class FileList(QWidget):
                            button("按文件名排序", self.sort), button("清空", self.clear), "stretch"))
 
     def add_files(self):
-        start = os.path.dirname(self.files()[-1]) if self.files() else os.path.expanduser("~/Desktop")
+        start = os.path.dirname(self.files()[-1]) if self.files() else desktop_folder()
         ps, _ = QFileDialog.getOpenFileNames(self, self.title, start, self.filt)
         for p in ps:
             self.list.addItem(os.path.normpath(p))

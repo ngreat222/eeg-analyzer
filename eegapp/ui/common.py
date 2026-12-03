@@ -167,9 +167,11 @@ class TaskRunner(QObject):
 
 
 def show_error(title, msg, details=""):
-    box = QMessageBox(QMessageBox.Warning, title, msg)
-    if details:
-        box.setDetailedText(details)
+    from ..core.error_explanation import classify
+    issue = classify(title, msg, details)
+    box = QMessageBox(QMessageBox.Warning, title, issue.symptom)
+    box.setInformativeText(issue.next_step)
+    box.setDetailedText(details or msg)
     box.exec()
 
 

@@ -15,6 +15,7 @@ from ..theme import C
 from .base import BasePage
 from .common import combo, fspin, ispin, line, log
 from .files_widget import ConditionDialog, FileList
+from .file_locations import desktop_folder
 from .widgets import EmptyState, btn, checkbox, hbox, label
 
 
@@ -271,14 +272,14 @@ class ProjectPage(BasePage):
                     break
 
     def add_raw(self):
-        ps, _ = QFileDialog.getOpenFileNames(self, "选择原始脑电文件（可多选）", os.path.expanduser("~/Desktop"),
+        ps, _ = QFileDialog.getOpenFileNames(self, "选择原始脑电文件（可多选）", desktop_folder(),
                                              RAW_FILE_FILTER)
         if ps and self._ensure():
             added = pj.add_raw_files(self.project, ps)
             self._imported(added, f"已添加 {len(added)} 条记录，可以单步处理或直接分段")
 
     def add_epochs(self):
-        ps, _ = QFileDialog.getOpenFileNames(self, "选择分段数据", os.path.expanduser("~/Desktop"),
+        ps, _ = QFileDialog.getOpenFileNames(self, "选择分段数据", desktop_folder(),
                                              "MNE 分段数据 (*-epo.fif *_epo.fif *.fif);;所有文件 (*)")
         if ps and self._ensure():
             p = self.project
@@ -303,7 +304,7 @@ class ProjectPage(BasePage):
 
     def add_folder(self):
         root = QFileDialog.getExistingDirectory(self, "选择数据文件夹（里面按 被试/条件/文件 存放）",
-                                                os.path.expanduser("~/Desktop"))
+                                                desktop_folder())
         if not root:
             return
         rows = pj.scan_folder(root)

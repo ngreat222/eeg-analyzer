@@ -2,9 +2,8 @@
 import struct
 from pathlib import Path
 
-import qtawesome as qta
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton,
                                QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
@@ -17,6 +16,30 @@ START_SECOND = 12
 WINDOW_SECONDS = 3
 CHANNELS = ("Fz", "Cz", "Pz")
 TRACE_COLORS = ("#8adfe1", "#a3bdfa", "#c6adfa")
+
+# Only these small line drawings are needed before the scientific workspace opens.
+_SYMBOLS = {
+    "plus": (((5, 12), (19, 12)), ((12, 5), (12, 19))),
+    "arrow-right": (((4, 12), (20, 12)), ((13, 5), (20, 12), (13, 19))),
+    "arrow-left": (((20, 12), (4, 12)), ((11, 5), (4, 12), (11, 19))),
+    "folder-outline": (((2, 6), (9, 6), (11, 8), (22, 8), (22, 20), (2, 20), (2, 6)),),
+    "folder-open-outline": (((2, 19), (2, 5), (9, 5), (11, 7), (20, 7), (20, 10)),
+                            ((2, 19), (5, 11), (23, 11), (20, 19), (2, 19))),
+}
+
+
+def _symbol(name, color, size, ratio):
+    image = QPixmap(round(size * ratio), round(size * ratio))
+    image.fill(Qt.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setWindow(0, 0, 24, 24)
+    painter.setPen(QPen(QColor(color), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    for segment in _SYMBOLS[name]:
+        painter.drawPolyline(QPolygonF([QPointF(x, y) for x, y in segment]))
+    painter.end()
+    image.setDevicePixelRatio(ratio)
+    return image
 
 
 def _sample_excerpt():
@@ -456,13 +479,14 @@ class WelcomePage(QWidget):
             QPushButton#Primary:focus, QPushButton#Secondary:focus, QPushButton#Link:focus,
             QPushButton#WelcomeUpdate:focus, QPushButton#Channel:focus {{ border:2px solid {p['focus']}; }}
         """)
-        self.folder.setPixmap(qta.icon("mdi6.folder-outline", color=c["on_soft"]).pixmap(25, 25))
-        self.resume_arrow.setPixmap(qta.icon("mdi6.arrow-right", color="#ffffff").pixmap(15, 15))
+        ratio = self.devicePixelRatioF()
+        self.folder.setPixmap(_symbol("folder-outline", c["on_soft"], 25, ratio))
+        self.resume_arrow.setPixmap(_symbol("arrow-right", "#ffffff", 15, ratio))
         for button, glyph, color in (
             (self.first_new, "plus", "#ffffff"), (self.new_button, "plus", c["text2"]),
             (self.open_button, "folder-open-outline", c["text2"]),
             (self.example_button, "arrow-right", c["on_soft"]), (self.back_button, "arrow-left", c["on_soft"]),
         ):
-            button.setIcon(qta.icon("mdi6." + glyph, color=color))
+            button.setIcon(QIcon(_symbol(glyph, color, 20, ratio)))
         self.name.set_name(self._project_name or "")
         self.update()

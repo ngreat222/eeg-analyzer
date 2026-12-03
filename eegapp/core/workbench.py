@@ -259,8 +259,8 @@ def _step_proposal(state, refs, args):
             options = old.get("choices", {}).get(field)
             if isinstance(orig, list) and options is not None:
                 if isinstance(val, str):
-                    val = [val]
-                if (not isinstance(val, list) or not val or any(not isinstance(v,str) or v not in options for v in val)
+                    val = [] if name == "时频" and val not in options and val in ("整体", "全部分段", "合并全部分段", "不分条件") else [val]
+                if (not isinstance(val, list) or (not val and name != "时频") or any(not isinstance(v,str) or v not in options for v in val)
                         or len(val) != len(set(val)) or (name == "时频" and len(val) > 2)):
                     raise StepParameterError(f"「{name}」需要从当前记录的条件中选择，候选为：{'、'.join(options)}。")
             if type(orig) in (int, float):
@@ -462,7 +462,7 @@ def tools_schema(with_ica=False, project=False, desktop=False, workflow=False, w
         ])
     if workflow:
         specs.extend([
-            ("run_single_step", "只运行一个步骤，使用当前设置，在结果出现时结束。连续记录可做通道、陷波、高低通、重采样、坏道插值、重参考、ICA、预处理、分段。已有分段可做 ERP、时频、解码、RSA、功能连接。也可仅导出当前报告。", {"step":"string"}),
+            ("run_single_step", "只运行一个步骤，使用当前设置，在结果出现时结束。连续记录可做通道、陷波、高低通、重采样、坏道插值、重参考、ICA、预处理、分段、整条连续记录时频。已有分段可做 ERP、时频、解码、RSA、功能连接。时频的条件填空数组即可合并所有保留分段。也可仅导出当前报告。", {"step":"string"}),
             ("run_record_workflow", "用户要求实际执行当前记录从预处理到导出时，立即启动可见工作流。analysis 为用户指定的 ERP、时频、解码、RSA、功能连接，未指定则传空字符串由用户选择。", {"analysis":"string"}),
             ("continue_record_workflow", "执行工作流的下一步，等待实际结果。", {}),
             ("view_workflow_figure", "视觉模型可读取上一步生成的指定结果图；target 填工具实际返回的图表标题。", {"target":"string"}),
@@ -828,6 +828,9 @@ def discuss(state, refs, history, question, key, provider="DeepSeek", model=None
             "运行失败后依据工作窗口的实际错误、分段范围和可调参数修正。工具提示字段或数值无效时，"
             "核对回执中提供的可调步骤参数和候选项，再提交修正；不要让用户填写工具字段。"
             "若用户提到参数修改，先启动工作流，再提议修改。保留原值后不要重复提议。只有工具返回已导出的文件才能报告完成。")
+    messages[0]["content"] += ("途中某次尝试失败但随后成功，只向用户报告最终完成的步骤和实际结果。"
+                               "如果仍有一步没完成，用一句话说清停在哪一步、用户能怎么继续。"
+                               "把尚待核实的原因标明为推测，不把错误信息、工具字段或排查建议写成脑电分析结论。")
     if "work_window" in state:
         messages[0]["content"] += ("用户可用日常语言指定操作，你负责把意图映射到实际控件，勿要求用户写工具名、JSON 或固定句式。"
             "需要操作工作窗口时调用 work_window。先 inspect，然后打开对应页/参数组并用最新控件编号操作。"
@@ -870,6 +873,11 @@ def discuss(state, refs, history, question, key, provider="DeepSeek", model=None
     default_url, default_model, _ = PROVIDERS[provider]
     url = (endpoint or default_url).rstrip("/") + "/chat/completions"
     proposals, trace = [], []
+    def report_failure(stage, reason):
+        from .error_explanation import classify
+        issue = classify(stage, reason)
+        trace.append(("执行提示", {"步骤": stage, "原始提示": str(reason)}))
+        return issue.summary(), proposals, trace
     checkpoint = state.get("workflow_resume")
     running = bool(checkpoint)
     completed = False
@@ -1127,8 +1135,8 @@ def discuss(state, refs, history, question, key, provider="DeepSeek", model=None
                     proposal = None
                 elif tool == "stop_record_workflow" and running:
                     reason = str(args.get("reason", ""))
-                    if stage_error and stage_error not in reason:
-                        reason += "\n工作窗口的运行回执：" + stage_error
+                    if stage_error:
+                        return report_failure(last_success.get("下一步") or "助手操作", stage_error)
                     return "工作流已停止。" + reason, proposals, trace
                 elif tool == "work_window" and "work_window" in state:
                     if args.get("action") in ("view", "viewer_view"):
@@ -1236,14 +1244,16 @@ def discuss(state, refs, history, question, key, provider="DeepSeek", model=None
             if progress:
                 progress(dict(entry, phase="error" if "error" in result else "done", result=result))
             if pause_reason:
-                return "工作流已暂停执行。" + pause_reason, proposals, trace
+                if "取消" in pause_reason or "已停止" in pause_reason:
+                    return "本次操作已停止。", proposals, trace
+                return report_failure(result.get("下一步") or last_success.get("下一步") or "助手操作", stage_error or pause_reason)
             if tool == "run_single_step":
                 if "error" in result:
-                    return "单步没有完成。" + result["error"], proposals, trace
+                    return report_failure(args.get("step") or "助手操作", result["error"])
                 return "已单独完成「" + args["step"] + "」。" + str(result.get("结果") or ""), proposals, trace
             if local_open:
                 if "error" in result:
-                    return "打开页面失败。" + str(result["error"]), proposals, trace
+                    return report_failure("打开页面", result["error"])
                 actual = result.get("页面")
                 if actual != selection["target"]:
                     return "工作窗口未确认切换到目标页面。", proposals, trace

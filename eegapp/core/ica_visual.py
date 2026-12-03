@@ -33,7 +33,7 @@ def draw_spectrum(ax, signal, sfreq):
     ax.set(xlabel="Frequency (Hz)", ylabel="PSD (a.u./Hz)", title="Spectrum across clean intervals")
 
 
-def evidence(raw, ica, picks, folder):
+def evidence(raw, ica, picks, folder, *, cancelled=None):
     sources = ica.get_sources(raw)
     sfreq = float(raw.info["sfreq"])
     topo_info = mne.pick_info(raw.info, [raw.ch_names.index(c) for c in ica.ch_names])
@@ -42,6 +42,8 @@ def evidence(raw, ica, picks, folder):
     references = raw.get_data(picks=refs, reject_by_annotation="NaN") if len(refs) else []
     result = []
     for idx in picks:
+        if cancelled and cancelled():
+            raise InterruptedError("ICA 成分图生成已停止。")
         signal = sources.get_data(picks=[idx], reject_by_annotation="NaN")[0]
         valid = np.isfinite(signal)
         if valid.sum() < 4:

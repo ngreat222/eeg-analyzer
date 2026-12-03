@@ -47,8 +47,9 @@ class StudioStub(QWidget):
     def connection(self):
         return self.config
 
-    def say(self, who, text):
-        self.messages.append((who, text))
+    def record_diagnostic(self, issue, technical):
+        self.messages.append((issue.stage, issue.summary()))
+        return lambda note: self.messages.append(("已展开的详情", note))
 
 
 class Delivery(unittest.TestCase):
@@ -86,7 +87,7 @@ class Delivery(unittest.TestCase):
             self.studio.guide.report("ERP", "缺少已选条件")
             self.wait_until(lambda: not self.studio.guide.pending)
             net.assert_called_once()
-            self.assertEqual(len(self.studio.messages), 2)
+            self.assertEqual(len(self.studio.messages), 1)
             self.assertNotIn("secret", str(self.studio.messages))
 
     def test_late_reply_dropped_on_project_conversation_and_close(self):

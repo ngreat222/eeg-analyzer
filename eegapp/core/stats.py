@@ -153,12 +153,10 @@ def run_time_test(conds, test, correction="不校正", alpha=0.05, n_iter=1000,
 
 
 def warn_small_n(n_subs, cluster_p, log=print):
-    """MNE 的单样本 cluster 置换检验在被试很少时做精确检验，最小可能 p = 1 / 2^(n-1)。"""
+    """各入口按实际参与检验的数据行计数，行可代表被试或试次。"""
     min_p = 1 / 2 ** (n_subs - 1)
     if min_p >= cluster_p:
-        log(f"⚠ 只有 {n_subs} 个被试：cluster 置换检验能得到的最小 p = 1/2^{n_subs - 1} = {min_p:.4f}，"
-            f"不可能小于 {cluster_p}，所以不会有显著区域。可以改用逐点 t 检验，或增加被试。"
-            f"（手册用的旧版 NeuroRA 置换方法不同，5 个被试时也能标出显著区间。）")
+        log(f"本次置换检验只有 {n_subs} 个观测值，样本量较小。请结合波形或时频图解读统计结果。")
         return True
     return False
 

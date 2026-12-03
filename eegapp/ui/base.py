@@ -144,10 +144,12 @@ class BasePage(QWidget):
     def project(self):
         return self.ctx.project
 
-    def run(self, title, fn, done=None):
+    def run(self, title, fn, done=None, on_error=None):
         if hasattr(self, "content"):
             self.show_settings(False)
-        return self.ctx.runner.run(title, fn, done)
+        if on_error is None:
+            return self.ctx.runner.run(title, fn, done)
+        return self.ctx.runner.run(title, fn, done, on_error=on_error)
 
     def need_project(self, need_done=True):
         p = self.project

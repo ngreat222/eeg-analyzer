@@ -70,6 +70,7 @@ class BatchSettings:
     baseline: tuple = (-0.2, 0.0)
     frequencies: tuple = (4.0, 30.0)
     band: tuple = (8.0, 12.0)
+    pool_tfr: bool = False
 
     def validate(self, methods):
         if not methods or any(m not in ("ERP", "时频") for m in methods):
@@ -92,8 +93,9 @@ def analyze_input(item, method, settings, log):
     scope.subjects = [subject]
     ep = scope.epochs(subject.name)
     counts = retained_condition_counts(ep)
-    conditions = list(settings.conditions) or [name for name in ep.event_id if name in counts]
-    if not conditions:
+    pooled = method == "时频" and settings.pool_tfr
+    conditions = [] if pooled else list(settings.conditions) or [name for name in ep.event_id if name in counts]
+    if not conditions and not (pooled and len(ep)):
         raise ValueError("分段内没有保留试次的条件。")
     missing = [name for name in conditions if name not in counts]
     if missing:
@@ -102,7 +104,8 @@ def analyze_input(item, method, settings, log):
     tol = 0.51 / ep.info["sfreq"]
     windows = [("指标时间窗", settings.metric_win)]
     if method == "时频":
-        windows.append(("基线", settings.baseline))
+        if not pooled:
+            windows.append(("基线", settings.baseline))
         if settings.frequencies[1] >= ep.info["sfreq"] / 2:
             raise ValueError(f"分析频率上限须低于此记录采样率的一半（{ep.info['sfreq'] / 2:g} Hz）。")
     for name, limits in windows:
@@ -126,7 +129,8 @@ def analyze_input(item, method, settings, log):
             # Land exactly on fmax without overshooting Nyquist.
             step = (fmax - fmin) / np.ceil((fmax - fmin) / step)
             result = analysis.tfr(scope, conditions=group, fmin=fmin, fmax=fmax, fstep=step, cycles_div=3,
-                                  baseline=settings.baseline, metric_band=settings.band, do_stats=False, **options)
+                                  baseline=settings.baseline, metric_band=settings.band, do_stats=False,
+                                  normalization="自动" if pooled else "相对基线", **options)
             result.params["指标时间窗"] = f"{settings.metric_win[0]}–{settings.metric_win[1]} s"
             if len(sets) > 1:
                 result.title += f" · {group[0]}"

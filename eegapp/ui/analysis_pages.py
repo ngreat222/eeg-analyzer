@@ -102,6 +102,10 @@ class _AnalysisPage(BasePage):
         self.context_row.insertWidget(0, label("分析范围", "Sub"))
         self.context_row.insertWidget(1, self.scope, 1)
         self.prompt_button = btn("", self._choose_input)
+        self._failed_inputs = None
+        self.run_notice = label("", "Muted", wrap=True)
+        self.run_notice.hide()
+        self.body.addWidget(self.run_notice)
         self.view = self.result_view_type(EmptyState(self.icon_name, self.empty_title, self.empty_body, [self.prompt_button]))
         self.body.addWidget(self.view, 1)
         self.export_result = btn("导出本次结果", self._export_result, None, "mdi6.file-export-outline")
@@ -137,6 +141,11 @@ class _AnalysisPage(BasePage):
         else:
             current = self._result_inputs == self._inputs() and any(
                 res is self._result_entry[1] for _, res in self.ctx.reports)
+        failed = self._failed_inputs is not None and self._failed_inputs == self._inputs()
+        self.run_notice.setVisible(failed)
+        if failed:
+            self.run_notice.setText("这次分析未完成。下方是上一次成功的结果。" if current else "这次分析未完成，没有生成新的图表。")
+        self.export_result.setText("导出上次成功的结果" if failed and current else "导出本次结果")
         self.export_result.setVisible(current)
         if current and self.view.widget() is self.view.empty:
             from .report_page import method_summary
@@ -294,14 +303,19 @@ class _AnalysisPage(BasePage):
             res.report_key = key
             res.params.setdefault("范围", scope)
             if scope != GROUP and len(sources) == 1 and sources[0][2]:
-                res.params["记录"] = "、".join(sources[0][2])
+                res.params.setdefault("记录", "、".join(sources[0][2]))
             self.ctx.add_report(res)
             self._result_entry = self.ctx.reports[-1]
             self._result_inputs = inputs
+            self._failed_inputs = None
             self.view.reset()
             self._update_workspace()
 
-        return self.run(title, work, show_result)
+        def failed(_):
+            self._failed_inputs = inputs
+            self._update_workspace()
+
+        return self.run(title, work, show_result, on_error=failed)
 
 
 class _ConditionPage(_AnalysisPage):
@@ -400,7 +414,7 @@ class _ConditionPage(_AnalysisPage):
             # Selections left in another record's controls must not seed this run.
             previous, keep_empty = (), False
         selected = [name for name in (previous if saved is None else saved) if name in coverage]
-        if names and not selected and not keep_empty and saved is None:
+        if names and not selected and not keep_empty and saved is None and self.page_key != "时频":
             first = names[0]
             selected = [first]
             # 第二个默认条件需在同一批被试中出现，且不能重复选入第一个条件下的试次。
@@ -563,7 +577,7 @@ class TFRPage(_ConditionPage):
     page_key = "时频"
     max_conditions = 2
     title = "时频与频谱"
-    subtitle = "查看事件前后不同频率的脑电活动如何相对基线变化。"
+    subtitle = "查看全部分段的平均变化、比较实验条件，或沿整条连续记录查看频谱。"
     icon_name = "mdi6.chart-bell-curve-cumulative"
     empty_title = "节律的起伏，一目了然"
     empty_body = "运行后可查看时间与频率上的功率变化。比较两个条件时，会另外生成差异图。"
@@ -571,18 +585,30 @@ class TFRPage(_ConditionPage):
     def __init__(self, ctx):
         super().__init__(ctx)
         s = self.section("数据")
-        self._add_condition_picker(s, "条件（1–2 个）", 110)
-        self.ch = channel_field(s, "通道", line("O1, Oz, O2", "多个取平均"), "选择通道…", self.select_channels)
+        self.source_mode = combo(["分段数据", "整条连续记录"])
+        self.source_mode.setAccessibleName("时频输入")
+        self.raw_records = QComboBox()
+        self.raw_records.setAccessibleName("连续记录")
+        self.scope_caption = self.context_row.itemAt(0).widget()
+        self.context_row.insertWidget(0, self.source_mode)
+        self.context_row.insertWidget(3, self.raw_records, 1)
+        self._add_condition_picker(s, "按条件查看（可选 1–2 个）", 110)
+        self.pool_btn = s.widget(btn("合并全部分段", self.pool_epochs))
+        self.data_form = s.form
+        self.ch = channel_field(s, "通道", line("", "自动选择一个 EEG 通道，多个取平均"), "选择通道…", self.select_channels)
         s = self.section("频率与时间")
         self.f0, self.f1 = fspin(4, 0.5, 500, 1, 1, " Hz"), fspin(30, 1, 1000, 1, 1, " Hz")
         s.row("频率", _pair(self.f0, self.f1))
         self.fs = s.row("频率步长", fspin(2, 0.1, 50, 0.5, 1, " Hz"))
         self.div = s.row("n_cycles = 频率 /", fspin(2, 0.1, 50, 0.5, 1))
+        self.normalization = s.row("功率表示", combo(["自动", "相对基线", "绝对功率"]))
+        self.normalization.setToolTip("自动模式在分段完整覆盖所设基线时做基线校正，否则显示绝对功率。")
         self.b0, self.b1 = fspin(-0.4, -60, 60, 0.05, 3, " s"), fspin(-0.1, -60, 60, 0.05, 3, " s")
         s.row("基线", _pair(self.b0, self.b1))
         self.w0, self.w1 = fspin(-0.2, -60, 60, 0.1, 3, " s"), fspin(0.8, -60, 60, 0.1, 3, " s")
         s.row("显示", _pair(self.w0, self.w1))
         self.decim = s.row("降采样倍数", ispin(2, 1, 20))
+        self.epoch_rows = [(s.form, w) for w in (self.div, self.normalization, self.b0.parentWidget(), self.w0.parentWidget(), self.decim)]
         s = self.section("指标与统计")
         self.mb0, self.mb1 = fspin(8, 0.5, 500, 1, 1, " Hz"), fspin(12, 0.5, 500, 1, 1, " Hz")
         s.row("指标频段", _pair(self.mb0, self.mb1))
@@ -598,6 +624,123 @@ class TFRPage(_ConditionPage):
         self.action_row(self.export_result, self.run_btn)
         self.scope.currentIndexChanged.connect(self._fill_conds)
         self.conds.changed.connect(self._stats_changed)
+        self.source_mode.currentIndexChanged.connect(self._source_changed)
+        self.raw_records.currentIndexChanged.connect(self._source_changed)
+        self.raw_records.hide()
+
+    def is_continuous(self):
+        return not self.record_scope and self.source_mode.currentIndex() == 1
+
+    def pool_epochs(self):
+        with QSignalBlocker(self.conds):
+            for i in range(self.conds.count()):
+                self.conds.item(i).setCheckState(Qt.Unchecked)
+        self._save_control("conds")
+        self.conds.changed.emit()
+
+    def navigation_scope(self):
+        if self.is_continuous() and self.raw_records.currentData():
+            rid = self.raw_records.currentData()
+            if self.ctx.project and any(r.id == rid for _, r in self.ctx.project.recordings()):
+                return self.ctx.project.get_rec(rid)[0].name, rid
+        return super().navigation_scope()
+
+    def on_show(self):
+        project = self.ctx.project
+        preferred = (self._requested_scope[1] if self._requested_scope and self._scope_project is project
+                     else self.raw_records.currentData())
+        if not preferred and hasattr(self.ctx, "pages") and "预处理" in self.ctx.pages:
+            preferred = self.ctx.pages["预处理"].recs.currentData()
+        with QSignalBlocker(self.raw_records):
+            self.raw_records.clear()
+            for subject, rec in project.recordings() if project else []:
+                self.raw_records.addItem(f"{subject.name} · {rec.id}", rec.id)
+            idx = self.raw_records.findData(preferred)
+            self.raw_records.setCurrentIndex(idx if idx >= 0 else 0)
+        if self.record_scope and self.source_mode.currentIndex():
+            with QSignalBlocker(self.source_mode):
+                self.source_mode.setCurrentIndex(0)
+        super().on_show()
+        self._source_changed()
+
+    def _source_changed(self):
+        raw = self.is_continuous()
+        self.raw_records.setVisible(raw)
+        self.scope.setVisible(not raw)
+        self.scope_caption.setText("连续记录" if raw else "分析范围")
+        for w in (self.conds, self.selection_status, self.pool_btn):
+            self.data_form.setRowVisible(w, not raw)
+        for form, w in self.epoch_rows:
+            form.setRowVisible(w, not raw)
+        self.group_picker.model().item(2).setEnabled(not raw)
+        if raw and self.group_picker.currentIndex() == 2:
+            self.group_picker.setCurrentIndex(0)
+        self.run_btn.setText("运行整条记录时频" if raw else "运行时频分析")
+        self._selection_changed()
+
+    def _choose_input(self):
+        if self.is_continuous() and self.raw_records.count():
+            self.show_settings(True)
+        else:
+            super()._choose_input()
+
+    def _inputs(self):
+        if self.is_continuous() and self.raw_records.currentData():
+            from ..core.continuous_tfr import source_signature
+            rid = self.raw_records.currentData()
+            return (self.ctx.project, rid, source_signature(self.ctx.project, rid),
+                    self.ch.text(), self.f0.value(), self.f1.value(), self.fs.value())
+        return super()._inputs()
+
+    def _update_workspace(self):
+        super()._update_workspace()
+        empty = self.view.empty
+        if self.is_continuous():
+            empty.heading.setText("整条连续记录的时频图" if self.raw_records.count() else "先导入连续记录")
+            empty.description.setText("按记录开始后的秒数显示功率谱密度。保留原时间轴，已标记坏段涉及的时间窗会跳过。")
+            self.prompt_button.setText("选择通道与频率" if self.raw_records.count() else "去项目导入数据")
+        elif self.scope.currentIndex() >= 0 and not self.conds.checked():
+            empty.heading.setText("将合并全部保留分段")
+            empty.description.setText("每个试次计入一次，查看平均功率随分段内时间的变化。也可以勾选条件生成单独的图。")
+            self.prompt_button.setText("选择条件或通道")
+
+    def _selection_changed(self):
+        if self.is_continuous() or (self.scope.currentIndex() >= 0 and not self.conds.checked() and self.conds.count()):
+            ready = self.raw_records.currentData() is not None if self.is_continuous() else True
+            self.run_btn.setEnabled(ready)
+            self.run_btn.setToolTip("" if ready else "请先导入连续记录。")
+            self.selection_status.setText("合并全部保留分段，每个试次只计一次。")
+            self.pool_btn.setEnabled(False)
+            self._update_workspace()
+        else:
+            self.pool_btn.setEnabled(bool(self.conds.checked()))
+            super()._selection_changed()
+
+    def _stat_level(self):
+        if self.conds.checked():
+            return super()._stat_level()
+        counts = list(self._condition_counts.values())
+        if len(counts) >= 2:
+            return "group"
+        if counts:
+            ep = self.project.epoch_header(next(iter(self._condition_counts)))
+            return "trial" if len(ep.events) >= 2 else None
+        return None
+
+    def select_channels(self):
+        if not self.is_continuous():
+            return super().select_channels()
+        from ..core.continuous_tfr import record_channels
+        project, rid = self.ctx.project, self.raw_records.currentData()
+        if not rid:
+            return
+        def show(names):
+            if self.ctx.project is project and self.is_continuous() and self.raw_records.currentData() == rid:
+                selected = [n for n, _ in channel_tokens(self.ch.text())]
+                dialog = ChannelPicker(self, "选择分析通道", rid, names, ["eeg"] * len(names), selected)
+                if dialog.exec():
+                    self.ch.setText(format_channels(dialog.selected_names()))
+        return self.ctx.runner.run("读取连续记录的通道", lambda: record_channels(project, rid, log), show)
 
     def _remember_cluster(self, checked):
         self._cluster_requested = checked
@@ -611,15 +754,21 @@ class TFRPage(_ConditionPage):
         self._update_workspace()
 
     def go(self):
-        if not self.need_project() or not self.run_btn.isEnabled():
+        if not self.need_project(need_done=not self.is_continuous()) or not self.run_btn.isEnabled():
             return
+        if self.is_continuous():
+            from ..core.continuous_tfr import continuous_tfr
+            project, rid = self.ctx.project, self.raw_records.currentData()
+            settings = dict(scope=rid, channels=self.ch.text(), fmin=self.f0.value(), fmax=self.f1.value(), fstep=self.fs.value())
+            return self.run_analysis("整条连续记录时频", project, settings,
+                                     lambda: continuous_tfr(project, log=log, **settings))
         p = self.project
         a = dict(scope=self.scope.currentData(), conditions=self.conds.checked(), channels=self.ch.text(),
                  fmin=self.f0.value(), fmax=self.f1.value(), fstep=self.fs.value(), cycles_div=self.div.value(),
                  baseline=(self.b0.value(), self.b1.value()), win=(self.w0.value(), self.w1.value()),
                  metric_band=(self.mb0.value(), self.mb1.value()), metric_win=(self.mt0.value(), self.mt1.value()),
                  do_stats=self.do_stat.isChecked(), p=self.p.value(), cluster_p=self.p.value(),
-                 n_iter=self.niter.value(), decim=self.decim.value())
+                 n_iter=self.niter.value(), decim=self.decim.value(), normalization=self.normalization.currentText())
         return self.run_analysis("时频分析", p, a, lambda: analysis.tfr(p, log=log, **a))
 
 

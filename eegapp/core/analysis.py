@@ -239,13 +239,24 @@ BANDS = {"θ 4–8 Hz": (4, 8), "α 8–12 Hz": (8, 12), "β 12–30 Hz": (12, 3
 
 
 def tfr(project, scope, conditions, channels, fmin, fmax, fstep, cycles_div, baseline, win, metric_band,
-        metric_win, do_stats=True, p=0.05, cluster_p=0.05, n_iter=500, decim=1, log=print):
+        metric_win, do_stats=True, p=0.05, cluster_p=0.05, n_iter=500, decim=1, log=print,
+        normalization="相对基线"):
     from scipy import stats as sps
-    if len(conditions) not in (1, 2):
-        raise ValueError("时频分析请选择 1 个或 2 个条件")
+    if len(conditions) > 2:
+        raise ValueError("要看整体可以清空条件；按条件绘图时请选 1–2 个。")
     subs = _subjects(project, scope, conditions, log)
+    pooled = not conditions
+    conditions = list(conditions) or ["全部保留分段"]
     level = "group" if scope == GROUP and len(subs) >= 2 else "trial"
     ep0 = subs[0][1]
+    if any(ep.times.shape != ep0.times.shape or not np.allclose(ep.times, ep0.times, rtol=0, atol=1e-7)
+           for _, ep in subs[1:]):
+        raise ValueError("各被试的分段时间轴不同。请分别运行，或统一采样率和分段时间后再合并。")
+    if normalization not in ("相对基线", "绝对功率", "自动"):
+        raise ValueError("请选择相对基线或绝对功率。")
+    dt = 0.5 / ep0.info["sfreq"]
+    relative = normalization == "相对基线" or (normalization == "自动" and
+                baseline[0] >= ep0.times[0]-dt and baseline[1] <= ep0.times[-1]+dt)
     picks = _picks(ep0, channels)
     ch_label = "+".join(picks) if len(picks) <= 3 else f"{len(picks)} 个通道平均"
     freqs = np.arange(fmin, fmax + fstep / 2, fstep)
@@ -253,25 +264,33 @@ def tfr(project, scope, conditions, channels, fmin, fmax, fstep, cycles_div, bas
     res = Result("时频", f"时频 · {ch_label} · {'全组 ' + str(len(subs)) + ' 人' if level == 'group' else subs[0][0]}")
     res.params = dict(范围=scope, 条件=", ".join(conditions), 通道=", ".join(picks),
                       频率=f"{fmin:g}–{fmax:g} Hz 步长 {fstep:g}", n_cycles=f"频率/{cycles_div:g}",
-                      基线=f"{baseline[0]}–{baseline[1]} s（dB）")
+                      计量="相对基线" if relative else "绝对功率")
+    if relative:
+        res.params["基线"] = f"{baseline[0]}–{baseline[1]} s（dB）"
+    else:
+        res.notes.append("显示绝对小波功率（dB，参考 1 µV²），不进行与基线的显著性检验。")
+    if pooled:
+        res.params["合并试次"] = "、".join(f"{name} {len(ep)} 个" for name, ep in subs)
+        res.notes.append("合并所有保留分段，每个试次计入一次。横轴沿用分段的相对时间。")
     maps = {}
     times = None
     for c in conditions:
         rows = []
         for i, (name, ep) in enumerate(subs):
-            e = ep[c].copy().pick(picks)
+            e = (ep.copy() if pooled else ep[c]).pick(picks)
             pw = e.compute_tfr("morlet", freqs=freqs, n_cycles=n_cycles, use_fft=True, decim=decim,
                                average=level == "group", return_itc=False, verbose=False)
             data = pw.data  # group: [ch,f,t]；trial: [trials,ch,f,t]
             times = pw.times
-            b = _window(times, baseline)
-            if level == "group":
-                d = data.mean(0)
-                rows.append(10 * np.log10(d / d[:, b].mean(1, keepdims=True)))
+            d = data.mean(0 if level == "group" else 1)
+            if relative:
+                b = _window(times, baseline)
+                average = d if level == "group" else d.mean(0)
+                ratios = d / np.maximum(average[:, b].mean(1, keepdims=True), np.finfo(float).tiny)
             else:
-                d = data.mean(1)  # [trials, f, t]
-                base = d.mean(0)[:, b].mean(1)[None, :, None]   # 以平均功率的基线为参考
-                rows.extend(list(10 * np.log10(d / base)))
+                ratios = d * 1e12
+            db = 10 * np.log10(np.maximum(ratios, np.finfo(float).tiny))
+            rows.extend([db] if level == "group" else db)
             log(f"时频 {c}：{i + 1}/{len(subs)}")
         maps[c] = np.array(rows)
     w = _window(times, win)
@@ -283,11 +302,13 @@ def tfr(project, scope, conditions, channels, fmin, fmax, fstep, cycles_div, bas
     if single_trials:
         res.notes.append(f"{'、'.join(single_trials)} 各仅保留 1 个试次，展示描述性功率，未对这些条件做显著性检验。")
     for c in conditions:
-        m = group.tfr_cluster(maps[c], p, cluster_p, n_iter) if do_stats and len(maps[c]) >= 2 else None
+        m = group.tfr_cluster(maps[c], p, cluster_p, n_iter) if relative and do_stats and len(maps[c]) >= 2 else None
         masks[c] = m
         lim = np.nanpercentile(np.abs(maps[c].mean(0)), 98) or 1
-        res.figures.append((f"{c} 时频图", group.plot_tfr_map(maps[c].mean(0), freqs, tw, m, (-lim, lim),
-                                                            f"{c}（{ch_label}，相对基线 dB）")))
+        unit = "相对基线 dB" if relative else "dB (µV²)"
+        clim = (-lim, lim) if relative else tuple(np.nanpercentile(maps[c].mean(0), [2, 98]))
+        res.figures.append((f"{c} 时频图", group.plot_tfr_map(maps[c].mean(0), freqs, tw, m, clim,
+                                                            f"{c}（{ch_label}，{unit}）", cbar=unit)))
     if len(conditions) == 2:
         a, b2 = maps[conditions[0]], maps[conditions[1]]
         if level == "group":
@@ -307,10 +328,10 @@ def tfr(project, scope, conditions, channels, fmin, fmax, fstep, cycles_div, bas
     vals = {c: maps[c][:, fb][:, :, mwi].mean(axis=(1, 2)) for c in conditions}
     for c, v in vals.items():
         detail = f"{metric_win[0]}–{metric_win[1]} s，n={len(v)}"
-        if len(v) >= 2:
+        if relative and len(v) >= 2:
             _, pp = sps.ttest_1samp(v, 0)
             detail += f"，与基线比 p {_fmt_p(pp)}"
-        res.metrics.append((f"{c} {metric_band[0]:g}–{metric_band[1]:g} Hz", f"{v.mean():+.2f} dB", detail))
+        res.metrics.append((f"{c} {metric_band[0]:g}–{metric_band[1]:g} Hz", f"{v.mean():+.2f} {unit}", detail))
     if len(conditions) == 2:
         a, b2 = vals[conditions[0]], vals[conditions[1]]
         detail = "描述性均值差"
@@ -321,7 +342,7 @@ def tfr(project, scope, conditions, channels, fmin, fmax, fstep, cycles_div, bas
     # 频段功率地形图（总平均）
     if ep0.get_montage() is not None:
         try:
-            res.figures.append(("频段功率地形图", band_topomaps(subs, conditions)))
+            res.figures.append(("频段功率地形图", band_topomaps(subs, conditions, pooled=pooled)))
         except Exception as e:  # noqa: BLE001
             log(f"频段地形图未生成：{e}")
     res.arrays = dict(freqs=freqs, times=tw, **{f"tfr_{c}": maps[c] for c in conditions},
@@ -329,7 +350,7 @@ def tfr(project, scope, conditions, channels, fmin, fmax, fstep, cycles_div, bas
     return res
 
 
-def band_topomaps(subs, conditions):
+def band_topomaps(subs, conditions, *, pooled=False):
     ep0 = subs[0][1]
     info = ep0.copy().pick("eeg").info
     fig = Figure(figsize=(3 * len(BANDS) + 1, 2.8 * len(conditions)), layout="constrained")
@@ -337,7 +358,8 @@ def band_topomaps(subs, conditions):
     for i, c in enumerate(conditions):
         powers = {b: [] for b in BANDS}
         for _, ep in subs:
-            sp = ep[c].compute_psd(fmin=1, fmax=40, picks="eeg", verbose=False).average()
+            selection = ep if pooled else ep[c]
+            sp = selection.compute_psd(fmin=1, fmax=40, picks="eeg", verbose=False).average()
             data, fr = sp.get_data(return_freqs=True)
             for b, (lo, hi) in BANDS.items():
                 powers[b].append(10 * np.log10(data[:, (fr >= lo) & (fr < hi)].mean(1) * 1e12))

@@ -232,7 +232,7 @@ def single_steps(app, folder):
 
 def check_preprocess_views(app, folder, screenshot=None):
     from PySide6.QtCore import QSettings, Qt
-    from PySide6.QtWidgets import QLabel, QStyle, QStyleOptionComboBox
+    from PySide6.QtWidgets import QLabel, QStyle, QStyleOptionComboBox, QTableWidget
     from . import compat
     from .core import project as pj
     from .ui.main_window import MainWindow
@@ -295,9 +295,33 @@ def check_preprocess_views(app, folder, screenshot=None):
             page.process_one()
             assert page.work_tabs.currentIndex() == 0 and page.steps.isVisibleTo(page)
             wait()
-            assert page.steps.status.text() == "已处理" and page.work_tabs.currentIndex() == 0
+            assert page.steps.status.text() == "已处理" and page.work_tabs.currentWidget() is page.result_view
             assert "已去除 IC-001" in text(page.steps) and "IC-001" in text(page.result_view)
-            assert len(page.result_view.findChildren(FigureCard)) == 1
+            history = records[0].step_history
+            assert [entry["step"] for entry in history] == ["通道", "陷波", "高低通", "ICA"]
+            assert page.history_picker.currentData() == history[-1]["output"]
+            summary, = page.result_view.widget().findChildren(QTableWidget)
+            assert summary.rowCount() == len(history)
+            for row, entry in enumerate(history):
+                assert summary.item(row, 0).text() == entry["step"]
+                assert summary.item(row, 1).text() == entry["outcome"]
+            spectrum, = page.result_view.widget().findChildren(FigureCard)
+            assert "前 60 秒" in spectrum.title.text()
+            band = history[2]
+            assert band["params"] == {"l_freq": .1, "h_freq": 30.}
+            page.history_picker.setCurrentIndex(page.history_picker.findData(band["output"]))
+            page.history_picker.activated.emit(page.history_picker.currentIndex())
+            wait()
+            band_text = text(page.result_view.widget())
+            assert "高通 0.1 Hz" in band_text and "低通 30 Hz" in band_text and "IC-001" not in band_text
+            spectrum, = page.result_view.widget().findChildren(FigureCard)
+            assert any(len(line.get_xdata()) > 50 for axis in spectrum.fig.axes for line in axis.lines)
+            spectrum.canvas.draw()
+            assert spectrum.canvas.get_width_height()[0] > 0
+            assert records[0].clean_file == history[-1]["output"]
+            page.history_picker.setCurrentIndex(page.history_picker.findData(records[0].clean_file))
+            page.history_picker.activated.emit(page.history_picker.currentIndex())
+            wait()
             if screenshot:
                 window.ai_action.setChecked(False)
                 app.processEvents()

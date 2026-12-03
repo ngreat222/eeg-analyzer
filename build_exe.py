@@ -91,6 +91,9 @@ def main():
     ]
     if IS_MAC:
         args += ["--osx-bundle-identifier", "com.eeganalyzer.app"]
+    if os.name == "nt":
+        # Optional imageio/pyqtgraph movie export backends. BIAP exports plots and reports.
+        args += ["--exclude-module", "cv2", "--exclude-module", "imageio_ffmpeg"]
     # PyInstaller 的 mne 钩子会漏掉部分标准电极模板（colin27 / fsaverage / spherical）和图标，显式补上
     import mne
     mne_dir = os.path.dirname(mne.__file__)

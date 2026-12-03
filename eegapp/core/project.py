@@ -91,6 +91,7 @@ class Recording:
     processed_ica: dict = field(default_factory=dict)  # 上次成功写入连续数据时的模式和实际排除的成分
     step_history: list = field(default_factory=list)
     record_epochs_file: str = ""
+    step_archive: list = field(default_factory=list)
 
     @property
     def label(self):
@@ -747,7 +748,7 @@ def filter_raw(raw, pipe, log=print, interpolate=True, stop_before=None, only_st
         log(f"执行步骤：{step}")
         if step == "陷波" and pipe.notch:
             single.apply_filters(raw, notch=pipe.notch, harmonics=pipe.harmonics, log=log)
-        elif step == "高低通":
+        elif step == "高低通" and (pipe.l_freq or pipe.h_freq):
             if not pipe.l_freq:
                 picks = mne.pick_types(raw.info, eeg=True, eog=True, exclude=[])
                 usable = raw.get_data(picks=picks, reject_by_annotation="omit")
@@ -950,7 +951,7 @@ def _step_base(rec, step, source):
         if entry["step"] == step:
             # Replacing a step starts a new branch at its input, even when it
             # was the last step. Never filter previously filtered samples twice.
-            return entry["input"], history[:index], entry["input_ica"]
+            return entry.get("input", ""), history[:index], entry.get("input_ica", {})
     if history or source == "current":
         if not rec.clean_file:
             raise ValueError("没有可接续的连续数据，请选择原始记录作为输入。")
@@ -998,103 +999,55 @@ def _stage_continuous(project, subj, rec):
     return staged
 
 
-def _save_continuous(project, staged, subj, rec, raw, *, single_step):
-    """Keep previous FIFs, including split files, valid until the manifest points to a complete new result."""
-    from pathlib import Path
-    from tempfile import mkdtemp
-
+def _publish_continuous(project, staged, subj, rec):
+    from .preprocessing_history import remember_replaced
     subject, target = staged.get_rec(rec.id)
-    parent = Path(project.folder) / "clean" / ("steps" if single_step else "records")
-    parent.mkdir(parents=True, exist_ok=True)
-    destination = Path(mkdtemp(dir=parent))
-    path = destination / "signal-raw.fif"
-    target.clean_file = os.path.relpath(path, project.folder)
-    if single_step:
-        target.step_history[-1]["output"] = target.clean_file
+    remember_replaced(rec, target)
     target.record_epochs_file = ""
     subject.status, subject.epochs_file, subject.n_trials = STATUS_RAW, "", {}
-    try:
-        raw.save(path, fmt="single", verbose=False)
-        if project._saved_bytes != staged._saved_bytes:
-            raise ValueError("计算期间项目已修改，请核对后重新运行。")
-        staged.save()
-    except Exception:
-        # This directory was created for this result only. It may contain multiple split FIFs.
-        for part in destination.iterdir():
-            part.unlink()
-        destination.rmdir()
-        raise
+    if project._saved_bytes != staged._saved_bytes:
+        raise ValueError("计算期间项目已修改，请核对后重新运行。")
+    staged.save()
     project._saved_bytes = staged._saved_bytes
-    for key in ("step_history", "clean_file", "status", "processed_ica", "ica_exclude", "record_epochs_file"):
+    for key in ("step_history", "step_archive", "clean_file", "status", "processed_ica", "ica_exclude", "record_epochs_file"):
         setattr(rec, key, getattr(target, key))
-    subj.status, subj.epochs_file, subj.n_trials = subject.status, "", {}
+    subj.status, subj.epochs_file, subj.n_trials = STATUS_RAW, "", {}
     project._cache.pop(subj.name, None)
 
 
-def preprocess_step(project, subj, rec, step, *, source="auto", log=print):
+def preprocess_step(project, subj, rec, step, *, source="auto", ica=None, log=print):
     """Run one operation, save a new continuous FIF and atomically publish its project pointer."""
-    from copy import deepcopy
-
+    from . import preprocessing_history as history
     staged = _stage_continuous(project, subj, rec)
     subject, target = staged.get_rec(rec.id)
     pipe = staged.pipeline
-    input_file, history, input_ica = _step_base(target, step, source)
+    input_file, previous, input_ica = _step_base(target, step, source)
     log(f"{rec.id}：只运行「{step}」，输入为 {input_file or '原始记录'}")
-    raw = _read_step_base(staged, subject, target, input_file, history, log)
-    params = {name:getattr(pipe, name) for name in _STEP_FIELDS[step]}
-    details = input_ica
-    if step == "ICA":
-        details = _remove_ica(raw, pipe, target, None, log)
-        params.update(details)
-        target.ica_exclude = details["exclude"]
-    elif step == "通道":
-        params.update(电极位置=subject.locs, 按位置重命名=subject.rename_from_locs, 排除非脑电通道=target.non_eeg)
+    if input_file:
+        raw = _read_step_base(staged, subject, target, input_file, previous, log)
+        dropped = []
     else:
-        if step == "陷波" and not 0 < pipe.notch < raw.info["sfreq"] / 2:
-            raise ValueError("请选择正的陷波频率，且小于当前采样率的一半。")
-        if step == "高低通" and not (pipe.l_freq or pipe.h_freq):
-            raise ValueError("请先设置高通或低通截止频率。")
-        if step == "重采样" and pipe.resample <= 0:
-            raise ValueError("请先填写目标采样率。")
-        if step == "重参考" and (pipe.reref == "不改变" or pipe.reref == "指定通道" and not pipe.reref_channels.strip()):
-            raise ValueError("请选择平均参考或指定参考通道。")
-        if step == "坏道插值":
-            if not pipe.interpolate or not raw.info["bads"] or raw.get_montage() is None:
-                raise ValueError("请开启插值、标记坏导并设置电极位置。")
-        filter_raw(raw, pipe, log=log, only_step=step)
-    _drop_event_annotations(raw)
-    entry = dict(step=step, input=input_file, input_ica=input_ica, params=params,
-                 bads=list(target.bads), bad_segments=deepcopy(target.bad_segments))
-    target.step_history = [*history, entry]
-    target.status, target.processed_ica = REC_PARTIAL, details
-    _save_continuous(project, staged, subj, rec, raw, single_step=True)
+        raw, dropped = open_raw(subject, target, pipe, log=log)
+    try:
+        problem = history.skip_reason(step, raw, pipe)
+        if problem and step != "ICA":
+            raise ValueError(problem)
+        target.step_history = previous
+        target.clean_file, target.processed_ica = input_file, input_ica
+        with history.output_folder(project, "steps") as folder:
+            history.apply_and_save(staged, subject, target, raw, step, folder, dropped, log, ica)
+            _publish_continuous(project, staged, subj, rec)
+    except Exception:
+        raw.close()
+        raise
     log(f"{rec.id}：已单独完成「{step}」，已保存 {rec.clean_file}")
     return raw
 
 
 def preprocess_recording(project, subj, rec, raw=None, ica=None, log=print):
-    """预处理一条连续数据并保存。raw/ica 可传入界面里已经检查过的对象（raw 必须已滤波）。"""
-    staged = _stage_continuous(project, subj, rec)
-    subject, target = staged.get_rec(rec.id)
-    pipe = staged.pipeline
-    owns_raw = raw is None
-    try:
-        if owns_raw:
-            raw, _ = open_raw(subject, target, pipe, log=log)
-            filter_raw(raw, pipe, log=log)
-        details = _remove_ica(raw, pipe, target, ica, log) if pipe.ica else {"mode":"disabled","exclude":[]}
-        _drop_event_annotations(raw)
-        target.processed_ica = details
-        if pipe.ica:
-            target.ica_exclude = details["exclude"]
-        target.step_history, target.status = [], REC_DONE
-        _save_continuous(project, staged, subj, rec, raw, single_step=False)
-    except Exception:
-        if owns_raw and raw is not None:
-            raw.close()
-        raise
-    log(f"{rec.id}：预处理完成，{len(raw.ch_names)} 个通道，{raw.times[-1]:.0f} 秒")
-    return raw
+    """Run the complete requested pipeline, preserving the signal produced by each operation."""
+    from .preprocessing_history import run_pipeline
+    return run_pipeline(project, subj, rec, raw=raw, ica=ica, log=log)
 
 
 # ====================================================================== 分段

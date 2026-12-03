@@ -27,7 +27,7 @@ ANALYSIS = {
             "地形图时刻":"topo", "统计方法":"test", "多重比较":"corr", "p阈值":"alpha",
             "置换次数":"niter", "两因素水平":"levels"},
     "时频": {"通道":"ch", "最低频率Hz":"f0", "最高频率Hz":"f1", "频率步长Hz":"fs", "小波周期除数":"div",
-             "基线起点秒":"b0", "基线终点秒":"b1", "显示起点秒":"w0", "显示终点秒":"w1",
+             "功率表示":"normalization", "基线起点秒":"b0", "基线终点秒":"b1", "显示起点秒":"w0", "显示终点秒":"w1",
              "降采样倍数":"decim", "指标频段下限Hz":"mb0", "指标频段上限Hz":"mb1", "指标起点秒":"mt0",
              "指标终点秒":"mt1", "cluster置换检验":"do_stat", "p阈值":"p", "置换次数":"niter"},
     "解码": {"平均试次数":"navg", "时间窗采样点":"win", "步长采样点":"step", "折数":"folds",
@@ -193,7 +193,8 @@ def steps(host, *, record_analysis=None):
                     preferred = next((t for t in methods if t.startswith("cluster")), methods[min(1, len(methods)-1)])
                 step["params"]["统计方法"] = preferred
             elif analysis == "时频":
-                available = selected and all(counts[scoped.name][c] >= 2 for c in selected)
+                available = (all(counts[scoped.name][c] >= 2 for c in selected) if selected else
+                             len(project.epoch_header(scoped.name).events) >= 2)
                 preferred = page._preferences().get("do_stat", page._defaults["do_stat"])
                 step["params"]["cluster置换检验"] = bool(available and preferred)
         elif analysis in ("解码", "RSA"):
@@ -335,9 +336,9 @@ def apply_selected(host, proposals, transient, *, record_analysis=None):
                 continue
             if label == "条件" and name in ("时频", "ERP", "功能连接"):
                 choices = step["choices"][label]
-                if (not isinstance(value, list) or not value or not all(isinstance(v, str) and v in choices for v in value)
+                if (not isinstance(value, list) or (not value and name != "时频") or not all(isinstance(v, str) and v in choices for v in value)
                         or len(set(value)) != len(value) or (name == "时频" and len(value) > 2)):
-                    raise ValueError(f"请从当前记录保留的条件中选择{' 1–2 项' if name == '时频' else '一项或多项'}：{choices}")
+                    raise ValueError(f"请从当前记录保留的条件中选择{' 1–2 项，或清空以合并全部分段' if name == '时频' else '一项或多项'}：{choices}")
                 group, key = _condition_key(step["condition_scope"])
                 prefs = staged.assistant_data.setdefault("analysis", {}).setdefault(name, {})
                 prefs.setdefault(group, {})[key] = list(value)
@@ -353,7 +354,8 @@ def apply_selected(host, proposals, transient, *, record_analysis=None):
                     subject = step["condition_scope"]["subject"]
                     counts = record_analysis[1].condition_counts(subject)[subject]
                     selected = step["params"]["条件"]
-                    if not selected or any(counts.get(c, 0) < 2 for c in selected):
+                    if ((not selected and len(record_analysis[1].epoch_header(subject).events) < 2)
+                            or any(counts.get(c, 0) < 2 for c in selected)):
                         raise ValueError("这条记录所选的每个条件至少需要两个保留试次才能运行时频置换检验。")
                 key = analysis_key(name, label)
                 if value == old[name][label] and staged.assistant_data.get("analysis", {}).get(name, {}).get(key) == value:

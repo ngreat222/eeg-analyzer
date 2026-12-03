@@ -69,6 +69,8 @@ class Activity(QFrame):
         self.started = monotonic()
         self.action = "等待模型回复"
         self.entries = []
+        self.team_running = {}
+        self.team_reports = 0
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 5, 9, 6)
         layout.setSpacing(1)
@@ -128,6 +130,19 @@ class Activity(QFrame):
 
     def record(self, event):
         phase = event["phase"]
+        if event.get("tool", "").startswith("team_") and phase in ("start", "done", "error"):
+            role = event["tool"]
+            if phase == "start":
+                self.team_running[role] = event["label"]
+            else:
+                self.team_running.pop(role, None)
+                self.team_reports += 1
+                result = event["result"]
+                state = "未完成" if phase == "error" else "已返回意见"
+                self.add_entry(f"{event['label']} · {state}", result, error=phase == "error")
+            self.action = "、".join(self.team_running.values()) or "正在汇总审阅意见"
+            self.tick()
+            return
         target = str(event.get("target_label", event.get("args", {}).get("target", "")))
         if phase == "waiting":
             self.action = "等待模型回复" if not self.entries else "正在整理工具结果"
@@ -143,10 +158,15 @@ class Activity(QFrame):
     def finish(self, error=False):
         self.timer.stop()
         status = "请求失败" if error else "执行记录"
-        self.summary = f"{status}  ·  {len(self.entries)} 次操作  ·  {int(monotonic()-self.started)} 秒"
+        count = f"{len(self.entries)} 次操作"
+        if self.team_reports:
+            actions = len(self.entries) - self.team_reports
+            count = f"{self.team_reports} 份审阅记录" + (f"、{actions} 次操作" if actions else "")
+        self.summary = f"{status}  ·  {count}  ·  {int(monotonic()-self.started)} 秒"
+        self.header.setChecked(False)
         self.refresh_heading()
         if not self.entries:
-            self.setVisible(error)
+            self.hide()
 
     def refresh_heading(self):
         if hasattr(self, "summary"):
@@ -198,6 +218,42 @@ class ChatTranscript(QScrollArea):
         else:
             row.addWidget(card, 1)
         self.rows.insertLayout(self.rows.count()-1, row)
+
+    def diagnostic(self, event, technical=""):
+        card = QFrame()
+        card.setObjectName("ProposalCard")
+        layout = QVBoxLayout(card)
+        title = QLabel(event["stage"] + "未完成")
+        title.setTextFormat(Qt.PlainText)
+        title.setObjectName("MessageAuthor")
+        layout.addWidget(title)
+        summary = WrappedLabel()
+        summary.setTextFormat(Qt.PlainText)
+        summary.setWordWrap(True)
+        summary.setText(event["symptom"] + "\n" + event["action"])
+        layout.addWidget(summary)
+        toggle = QPushButton("查看详情")
+        toggle.setCheckable(True)
+        layout.addWidget(toggle, 0, Qt.AlignLeft)
+        detail = WrappedLabel()
+        detail.setTextFormat(Qt.PlainText)
+        detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        detail.setWordWrap(True)
+        detail.hide()
+        layout.addWidget(detail)
+        toggle.toggled.connect(detail.setVisible)
+        toggle.toggled.connect(lambda opened: toggle.setText("收起详情" if opened else "查看详情"))
+        def update_details(model_note):
+            sections = []
+            if model_note:
+                sections.append("AI 排查建议\n" + model_note)
+            if technical:
+                sections.append("原始提示\n" + technical)
+            detail.setText("\n\n".join(sections))
+            toggle.setVisible(bool(sections))
+        update_details(event.get("model_note", ""))
+        self.rows.insertWidget(self.rows.count()-1, card)
+        return update_details
 
     def add_activity(self):
         activity = Activity()
