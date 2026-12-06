@@ -40,9 +40,15 @@ OutputBaseFilename={#MyAppName}-{#MyAppVersion}-Windows-x64
 SetupIconFile=assets\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExe}
 UninstallDisplayName={#MyAppName}
+; Release verification reads and checks each independent file stream.
+#ifdef VerifyPayloads
+Compression=zip/3
+SolidCompression=no
+#else
 Compression=lzma2/max
 SolidCompression=yes
 LZMANumBlockThreads=4
+#endif
 WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
@@ -59,10 +65,11 @@ Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\brain-runtime"
 
 ; 旧显示名称只用于识别本次覆盖安装的旧程序和指向它的快捷方式。
-Type: files; Name: "{app}\脑电分析软件.exe"; Check: IsLegacyInstall
 Type: files; Name: "{autodesktop}\脑电分析软件.lnk"; Check: IsLegacyLink('{autodesktop}\脑电分析软件.lnk', '脑电分析软件.exe')
 Type: files; Name: "{autoprograms}\脑电分析软件.lnk"; Check: IsLegacyLink('{autoprograms}\脑电分析软件.lnk', '脑电分析软件.exe')
 Type: files; Name: "{autoprograms}\脑电分析软件 使用说明.lnk"; Check: IsLegacyLink('{autoprograms}\脑电分析软件 使用说明.lnk', '使用说明.md')
+
+Type: files; Name: "{app}\脑电分析软件.exe"; Check: IsLegacyInstall
 
 [Files]
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -88,14 +95,18 @@ end;
 
 function IsLegacyLink(const Shortcut, Target: String): Boolean;
 var
-  Shell, Link: Variant;
+  Shell, Folder, Item: Variant;
+  Path, LinkTarget: String;
 begin
   Result := False;
-  if not IsLegacyInstall or not FileExists(ExpandConstant(Shortcut)) then Exit;
+  Path := ExpandConstant(Shortcut);
+  if not IsLegacyInstall or not FileExists(Path) then Exit;
   try
-    Shell := CreateOleObject('WScript.Shell');
-    Link := Shell.CreateShortcut(ExpandConstant(Shortcut));
-    Result := CompareText(Link.TargetPath, AddBackslash(ExpandConstant('{app}')) + Target) = 0;
+    Shell := CreateOleObject('Shell.Application');
+    Folder := Shell.NameSpace(ExtractFileDir(Path));
+    Item := Folder.ParseName(ExtractFileName(Path));
+    LinkTarget := Item.ExtendedProperty('System.Link.TargetParsingPath');
+    Result := CompareText(LinkTarget, AddBackslash(ExpandConstant('{app}')) + Target) = 0;
   except
     Log('Could not verify old shortcut: ' + ExpandConstant(Shortcut));
   end;

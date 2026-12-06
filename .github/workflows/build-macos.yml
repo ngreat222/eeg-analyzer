@@ -94,19 +94,28 @@ jobs:
           echo "应用主窗口已显示，窗口 ID $window_id"
           screencapture -x -o -l "$window_id" "startup-${{ matrix.arch }}.png" || true
 
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mac-${{ matrix.arch }}
-          path: |
-            dist/*.dmg
-            selftest-*.txt
-            startup-*.png
-          if-no-files-found: warn
-
       - name: 上传到 Release
         if: github.event_name == 'push' || github.event.inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.inputs.release_tag || github.ref_name }}
         run: gh release upload "$TAG" dist/*.dmg --clobber
+
+      - name: 保存手动构建的安装包
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.arch }}
+          path: dist/*.dmg
+          if-no-files-found: error
+
+      - name: 留存自检报告和启动截图
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-checks-${{ matrix.arch }}
+          path: |
+            selftest-*.txt
+            startup-*.png
+          if-no-files-found: warn
