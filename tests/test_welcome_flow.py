@@ -7,9 +7,9 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QApplication, QAbstractButton, QFileDialog, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QAbstractButton, QFileDialog, QInputDialog, QLabel, QMessageBox
 
-from eegapp import compat
+from eegapp import APP_FULL_NAME, APP_NAME, __version__, compat
 from eegapp.core import project as pj
 from eegapp.ui.welcome_window import WelcomeWindow
 
@@ -81,6 +81,9 @@ class WelcomeFlowTests(unittest.TestCase):
     def test_new_and_cancel_then_resume_after_restart(self):
         launcher = self.start()
         page = launcher.welcome
+        self.assertEqual(launcher.windowTitle(), f"欢迎使用 {APP_NAME} {__version__}")
+        self.assertEqual(page.findChild(QLabel, "BrandName").text(), APP_NAME)
+        self.assertIn(APP_FULL_NAME, [label.text() for label in page.findChildren(QLabel) if label.isVisible()])
         self.assertFalse(page.resume_button.isVisible())
         with patch.object(QInputDialog, "getText", return_value=("", False)):
             self.click(page.first_new)
@@ -95,6 +98,8 @@ class WelcomeFlowTests(unittest.TestCase):
                 patch.object(QFileDialog, "getExistingDirectory", return_value=str(self.root)):
             self.click(page.first_new)
         window = self.workspace(launcher)
+        self.assertEqual(window.windowTitle(), f"新建试验 — {APP_NAME} {__version__}")
+        self.assertEqual(window.findChild(QLabel, "Brand").text(), APP_NAME)
         folder = self.root / "新建试验"
         self.assertEqual(pj.Project.load(str(folder)).name, "新建试验")
         self.assertEqual(Path(window.project.folder), folder)

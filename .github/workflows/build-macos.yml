@@ -58,18 +58,17 @@ jobs:
         env:
           QT_QPA_PLATFORM: cocoa
         run: |
-          set +e
-          "dist/脑电分析软件.app/Contents/MacOS/脑电分析软件" --selftest "$PWD/selftest-${{ matrix.arch }}.txt"
+          "dist/BIAWWT.app/Contents/MacOS/BIAWWT" --selftest "$PWD/selftest-${{ matrix.arch }}.txt" || { cat "selftest-${{ matrix.arch }}.txt"; exit 1; }
           cat "selftest-${{ matrix.arch }}.txt"
           grep -q "全部通过" "selftest-${{ matrix.arch }}.txt"
 
       - name: 从 DMG 启动程序并检查主窗口
         timeout-minutes: 5
         run: |
-          mount_dir="$RUNNER_TEMP/biap-dmg"
+          mount_dir="$RUNNER_TEMP/biawwt-dmg"
           mkdir -p "$mount_dir"
           hdiutil attach dist/*.dmg -readonly -nobrowse -mountpoint "$mount_dir"
-          "$mount_dir/脑电分析软件.app/Contents/MacOS/脑电分析软件" &
+          "$mount_dir/BIAWWT.app/Contents/MacOS/BIAWWT" &
           app_pid=$!
           trap 'kill "$app_pid" 2>/dev/null || true; wait "$app_pid" 2>/dev/null || true; hdiutil detach "$mount_dir"' EXIT
           cat > "$RUNNER_TEMP/window.swift" <<'SWIFT'

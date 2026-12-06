@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from .. import APP_NAME
 from .update_key import PUBLIC_KEY_B64
 
 
@@ -27,9 +28,9 @@ DEFAULT_SOURCES = (
     "https://gh-proxy.com/https://raw.githubusercontent.com/ngreat222/eeg-analyzer/update-feed/latest.json",
 )
 ASSET_NAMES = {
-    "windows-x64": "BIAP-{}-Windows-x64.exe",
-    "macos-arm64": "eeg-analyzer-{}-macos-arm64.dmg",
-    "macos-x86_64": "eeg-analyzer-{}-macos-x86_64.dmg",
+    "windows-x64": APP_NAME + "-{}-Windows-x64.exe",
+    "macos-arm64": APP_NAME + "-{}-macOS-arm64.dmg",
+    "macos-x86_64": APP_NAME + "-{}-macOS-x86_64.dmg",
 }
 _MAX_FEED = 256 * 1024
 _MAX_ASSET = 4 * 1024**3
@@ -66,6 +67,14 @@ def version_key(version):
     return tuple(int(part) for part in version.removeprefix("v").split("."))
 
 
+def asset_filename(platform_name, version):
+    if version_key(version) < (2, 6, 3):
+        if platform_name == "windows-x64":
+            return f"BIAP-{version}-Windows-x64.exe"
+        return f"eeg-analyzer-{version}-{platform_name}.dmg"
+    return ASSET_NAMES[platform_name].format(version)
+
+
 def platform_key(system=None, machine=None):
     system = (system or platform.system()).lower()
     machine = (machine or platform.machine()).lower()
@@ -94,7 +103,7 @@ class _HttpsRedirect(request.HTTPRedirectHandler):
 
 
 def _open(url, timeout, accept):
-    req = request.Request(_https_url(url), headers={"User-Agent": "BIAP-Update/1", "Accept": accept})
+    req = request.Request(_https_url(url), headers={"User-Agent": f"{APP_NAME}-Update/1", "Accept": accept})
     return request.build_opener(_HttpsRedirect()).open(req, timeout=timeout)
 
 
@@ -134,7 +143,7 @@ def _read_manifest(source, key, current, timeout, cancelled):
         if not isinstance(urls, list) or not 1 <= len(urls) <= 16:
             raise UpdateError("缺少安装包下载地址。")
         urls = tuple(dict.fromkeys(_https_url(url) for url in urls))
-        return Update(version, Asset(ASSET_NAMES[key].format(version), size, digest.lower(), urls), source)
+        return Update(version, Asset(asset_filename(key, version), size, digest.lower(), urls), source)
     except (ValueError, KeyError, TypeError) as exc:
         raise UpdateError("更新清单缺少适合本机的安装包或包含无效字段。") from exc
 

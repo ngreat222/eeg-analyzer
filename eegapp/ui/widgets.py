@@ -10,6 +10,8 @@ from PySide6.QtWidgets import (QLayout, QCheckBox, QDialog, QFileDialog, QFormLa
                                QScrollArea, QSizePolicy, QStyle, QStyleOptionToolButton, QStylePainter,
                                QToolButton, QVBoxLayout, QWidget)
 
+from .. import APP_NAME
+from ..figure_brand import credit_figure
 from ..theme import C
 
 
@@ -342,6 +344,7 @@ class FigureCard(Card):
     def __init__(self, title, fig):
         super().__init__(title)
         self.fig = fig
+        credit_figure(fig)
         canvas = FigureCanvasQTAgg(fig)
         w, h = fig.get_size_inches()
         canvas.setMinimumHeight(int(min(max(h / max(w, 0.1) * 640, 260), 620)))
@@ -371,7 +374,7 @@ class FigureCard(Card):
 
     def zoom(self):
         d = QDialog(self)
-        d.setWindowTitle(self.title.text())
+        d.setWindowTitle(f"{self.title.text()} · {APP_NAME}")
         d.resize(1100, 760)
         lay = QVBoxLayout(d)
         c = FigureCanvasQTAgg(self.fig)
@@ -516,6 +519,7 @@ def _render(fig, buf, **kw):
     """用独立的 Agg 画布导出图片：界面里的画布可能已随结果页销毁。"""
     import shiboken6
     from matplotlib.backends.backend_agg import FigureCanvasAgg
+    credit_figure(fig)
     old = fig.canvas
     FigureCanvasAgg(fig)
     try:

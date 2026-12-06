@@ -1,4 +1,4 @@
-"""打包后的自检：脑电分析软件.exe --selftest 输出文件
+"""打包后的自检：BIAWWT.exe --selftest 输出文件
 
 在一个临时项目里走完整流程：原始数据预处理（含 ICA）、合成多被试项目、ERP / 时频 / 解码 / IEM / RSA、
 报告导出、界面构建，确认打包时没有漏掉模块或数据文件。
@@ -835,7 +835,7 @@ def _run_checks(report):
     check("AI 工作流时频参数修正到导出（模拟模型回复）", lambda: agent_selftest.tfr_parameter_recovery(app, tmp))
     from . import workspace_selftest
     mac_without_runtime = (sys.platform == "darwin" and getattr(sys, "frozen", False)
-                           and not os.environ.get("BIAP_BRAIN_PYTHON")
+                           and not (os.environ.get("BIAWWT_BRAIN_PYTHON") or os.environ.get("BIAP_BRAIN_PYTHON"))
                            and not os.path.isfile(os.path.join(os.path.dirname(sys.executable), "brain-runtime/bin/python3")))
     check("批量预处理" if mac_without_runtime else "批量预处理与本地 CNN 实训",
           lambda: workspace_selftest.batch_preprocessing_and_cnn(app, tmp, train=not mac_without_runtime))

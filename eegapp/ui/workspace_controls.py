@@ -1,4 +1,4 @@
-"""Operate the controls of BIAP's current work page on the GUI thread."""
+"""Operate the controls of the current work page on the GUI thread."""
 from functools import partial
 from itertools import count
 import os
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QListWidget, QMessageBox, QPlainTextEdit, QSpinBox, QTableWidget, QTabWidget, QWidget,
 )
 
+from .. import APP_NAME
 from ..core import events, workbench
 from . import project_bridge as bridge
 from .record_workflow import current_record
@@ -298,7 +299,7 @@ class WorkWindow:
                 "选择分析参数", "返回工作区", "按固定间隔生成…", "手动输入时间…", "从表格导入…", "从通道读取…")
             analysis_run = widget is getattr(page, "run_btn", None) and hasattr(page, "run_analysis")
             if not navigation and not analysis_run:
-                if not self.approve(location, title, "执行此操作。需要选择文件或确认内容时，请在 BIAP 对话框中完成。"):
+                if not self.approve(location, title, f"执行此操作。需要选择文件或确认内容时，请在 {APP_NAME} 对话框中完成。"):
                     reply.put({"状态":"用户未采用，请保留原状"})
                     return
                 if self.host.project is not self.project or self.location() != location:
@@ -331,7 +332,7 @@ class WorkWindow:
 
     def approve(self, location, title, change):
         page, record, scope = location
-        name = self.project.name if self.project else "BIAP"
+        name = self.project.name if self.project else APP_NAME
         return self.confirm(f"{name} · {page} · {record or scope or '当前项目'}\n{title}\n{change}")
 
     @staticmethod

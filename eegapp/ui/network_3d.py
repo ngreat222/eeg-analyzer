@@ -10,6 +10,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel,
                                QMessageBox, QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
+from ..figure_brand import credit_figure
 from ..core.network_figure import EDGE_COLORS, NODE_COLORS, _display_edges
 from ..core.brain_surface import brain_face_colors, brain_for_sensors
 from .brain_scene import BrainScene
@@ -48,6 +49,7 @@ class Network3DView(QWidget):
             row.addWidget(button)
         layout.addLayout(row)
         self.figure = Figure(figsize=(7.0, 4.8), facecolor="white")
+        credit_figure(self.figure)
         self.canvas = FigureCanvasQTAgg(self.figure)
         self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.canvas.setAccessibleName("三维大脑与电极功能连接")

@@ -1,9 +1,11 @@
-"""Operate BIAP's registered MNE waveform and ICA editors on the Qt thread."""
+"""Operate the registered MNE waveform and ICA editors on the Qt thread."""
 from itertools import count
 from math import isfinite
 
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, Qt
 from PySide6.QtWidgets import QApplication
+
+from .. import APP_NAME
 
 
 class ViewerControls:
@@ -126,7 +128,7 @@ class ViewerControls:
         if action == "viewer_close":
             commit = self.host._mark_editors[win]
             if not win.close() or not commit["saved"]:
-                raise ValueError("波形窗口未能确认保存，请检查 BIAP 的提示。")
+                raise ValueError(f"波形窗口未能确认保存，请检查 {APP_NAME} 的提示。")
             return {"状态":"窗口已关闭，标记已提交", "记录":record}
         if action == "viewer_mark":
             if (label in win.mne.info["bads"]) != marked:

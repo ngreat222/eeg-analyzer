@@ -128,7 +128,7 @@ class WaveTracks(SegmentWaveform):
 
     def plot_rect(self):
         box = super().plot_rect()
-        return QRectF(box.left()+5, 24, max(1, box.width()-5), max(1, self.height()-31))
+        return QRectF(box.left()+5, 24, max(1, box.width()-5), max(1, self.height()-31-self.fontMetrics().height()))
 
     def _row(self, pos):
         box = self.plot_rect()
@@ -204,6 +204,7 @@ class WaveTracks(SegmentWaveform):
             x = xpos(self.cursor_time)
             p.setPen(QPen(QColor(C["accent"]),1,Qt.DashLine))
             p.drawLine(QPointF(x,b.top()),QPointF(x,b.bottom()))
+        self.draw_credit(p)
 
 
 class RecordWaveform(QFrame):

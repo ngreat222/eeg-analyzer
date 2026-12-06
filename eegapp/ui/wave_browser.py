@@ -5,13 +5,14 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QWidget
 
+from .. import APP_NAME
 from ..compat import resource_path
 from .startup import LaunchSplash
 
 
 def open_browser(label, plot, *args, **kwargs):
     if find_spec("mne_qt_browser") is None:
-        raise RuntimeError("交互式波形窗口需要 mne-qt-browser。请安装含波形浏览器的 BIAP 后重试。")
+        raise RuntimeError(f"交互式波形窗口需要 mne-qt-browser。请安装含波形浏览器的 {APP_NAME} 后重试。")
     app = QApplication.instance()
     icon = app.windowIcon()
     if icon.isNull():
@@ -35,7 +36,8 @@ def open_browser(label, plot, *args, **kwargs):
         if not isinstance(browser, QWidget):
             from matplotlib import pyplot as plt
             plt.close(browser)
-            raise RuntimeError("交互式波形需要 Qt 波形浏览器，请检查 BIAP 的波形运行库。")
+            raise RuntimeError(f"交互式波形需要 Qt 波形浏览器，请检查 {APP_NAME} 的波形运行库。")
+        browser.setWindowTitle(f"{kwargs.get('title') or label} · {APP_NAME}")
         browser.setWindowIcon(icon)
         splash.stage("正在显示" + label, 3)
         browser.show()

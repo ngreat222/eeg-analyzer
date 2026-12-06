@@ -1,4 +1,4 @@
-"""First painted window and per-user activation for interactive BIAP launches."""
+"""First painted window and per-user activation for interactive desktop launches."""
 import hashlib
 import os
 import sys
@@ -9,6 +9,8 @@ from PySide6.QtCore import QEvent, QLockFile, QRect, QRectF, QSettings, QStandar
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QSplashScreen, QWidget
+
+from .. import APP_NAME
 
 
 class DesktopInstance:
@@ -48,7 +50,7 @@ class DesktopInstance:
                 client.disconnectFromServer()
                 return False
             if time.monotonic() >= deadline:
-                raise OSError("BIAP 的旧窗口暂时无法响应，请稍后再试。")
+                raise OSError(f"{APP_NAME} 的旧窗口暂时无法响应，请稍后再试。")
             time.sleep(0.05)
 
     def _activate(self):
@@ -77,6 +79,7 @@ class LaunchSplash(QSplashScreen):
         surface.setDevicePixelRatio(scale)
         surface.fill(Qt.transparent)
         super().__init__(surface, Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.setWindowTitle(f"正在启动 {APP_NAME}")
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_OpaquePaintEvent, False)
         self.setAutoFillBackground(False)

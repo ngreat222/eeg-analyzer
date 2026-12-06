@@ -1,4 +1,4 @@
-"""Check for BIAP releases without occupying the analysis worker or changing the project."""
+"""Check for BIAWWT releases without occupying the analysis worker or changing the project."""
 import sys
 import threading
 from pathlib import Path
@@ -8,7 +8,7 @@ from PySide6.QtCore import QObject, QProcess, QStandardPaths, Qt, QTimer, QUrl, 
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QProgressBar, QVBoxLayout
 
-from .. import __version__
+from .. import APP_NAME, __version__
 
 
 class _TransferSignals(QObject):
@@ -65,7 +65,7 @@ class UpdateController(QObject):
             else:
                 signals.completed.emit(job, result, "")
 
-        threading.Thread(target=run, daemon=True, name=f"BIAP-update-{job}").start()
+        threading.Thread(target=run, daemon=True, name=f"{APP_NAME}-update-{job}").start()
         self._render()
 
     @Slot()
@@ -82,7 +82,7 @@ class UpdateController(QObject):
     def _make_dialog(self):
         from .widgets import btn, label
         self.dialog = dialog = QDialog(self.window)
-        dialog.setWindowTitle("BIAP 软件更新")
+        dialog.setWindowTitle(f"{APP_NAME} 软件更新")
         dialog.resize(410, 245)
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(22, 18, 22, 18)
@@ -184,7 +184,7 @@ class UpdateController(QObject):
             self.update = result
             self.button.setText(f"有新版 {result.version}" if result else f"检查更新 · {__version__}")
             if new_version and self.auto and not self.is_busy():
-                self.window.statusBar().showMessage(f"BIAP {result.version} 已发布，可点击「有新版」查看。", 10000)
+                self.window.statusBar().showMessage(f"{APP_NAME} {result.version} 已发布，可点击「有新版」查看。", 10000)
         elif job == "download":
             if self.stopped.is_set():
                 self.error = "下载已取消。"
@@ -202,7 +202,7 @@ class UpdateController(QObject):
 
     def _open_installer(self):
         if sys.platform == "win32":
-            # Leave closure to the user and BIAP's normal project-save flow.
+            # Leave closure to the user and the normal project-save flow.
             opened, _pid = QProcess.startDetached(str(self.path), ["/NOCLOSEAPPLICATIONS"], str(self.path.parent))
         else:
             opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.path)))
@@ -229,19 +229,19 @@ class UpdateController(QObject):
         elif self.job == "verify":
             title, detail, action = "正在校验安装包…", self.path.name, "校验中"
         elif self.job == "download":
-            title, detail, action = f"正在下载 BIAP {update.version}", update.asset.name, "取消下载"
+            title, detail, action = f"正在下载 {APP_NAME} {update.version}", update.asset.name, "取消下载"
         elif self.path:
-            title = f"BIAP {update.version} 已下载并通过校验"
-            detail = "打开安装包后，请先导出需要保留的报告，再自行退出 BIAP 完成升级。"
+            title = f"{APP_NAME} {update.version} 已下载并通过校验"
+            detail = f"打开安装包后，请先导出需要保留的报告，再自行退出 {APP_NAME} 完成升级。"
             action = "打开安装包"
         elif update:
-            title, detail, action = (f"BIAP {update.version} 可供下载",
+            title, detail, action = (f"{APP_NAME} {update.version} 可供下载",
                                      f"当前版本 {__version__}　·　安装包 {update.asset.size / (1024 ** 2):.1f} MB",
                                      "重新下载" if self.error else "下载更新")
         elif self.error:
             title, detail, action = "暂时无法检查更新", f"当前版本 {__version__}", "重试"
         else:
-            title, detail, action = "已是最新版本", f"BIAP {__version__}", "再次检查"
+            title, detail, action = "已是最新版本", f"{APP_NAME} {__version__}", "再次检查"
         self.title.setText(title)
         self.detail.setText(detail)
         self.action.setText(action)

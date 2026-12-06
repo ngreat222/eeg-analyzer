@@ -59,11 +59,18 @@ class UpdaterTests(unittest.TestCase):
         with self.assertRaises(updater.UpdateError):
             updater.platform_key("Windows", "i386")
 
+    def test_old_and_new_release_filenames(self):
+        for key in updater.ASSET_NAMES:
+            old = updater.asset_filename(key, "2.6.2")
+            new = updater.asset_filename(key, "2.6.3")
+            self.assertTrue(old.startswith("BIAP-" if key == "windows-x64" else "eeg-analyzer-"))
+            self.assertTrue(new.startswith("BIAWWT-2.6.3-"))
+
     def test_signed_feeds_include_offline_fresh_and_cached_routes(self):
         update = self.check({"https://offline.example.org/": TimeoutError(), self.feed: self.envelope("2.5.7"),
                              "https://fresh.example.org/": self.envelope("2.10.0")})
         self.assertEqual((update.version, update.source, update.asset.name), (
-            "2.10.0", "https://fresh.example.org/", "BIAP-2.10.0-Windows-x64.exe"))
+            "2.10.0", "https://fresh.example.org/", "BIAWWT-2.10.0-Windows-x64.exe"))
         self.assertEqual(update.asset.urls, tuple(self.urls))
         self.assertIsNone(self.check({self.feed: self.envelope("2.5.7")}))
         self.assertIsNone(self.check({self.feed: self.envelope("2.5.1")}))

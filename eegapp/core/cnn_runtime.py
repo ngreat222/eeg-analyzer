@@ -12,7 +12,7 @@ from ..compat import resource_path
 
 
 def training_python():
-    configured = os.environ.get("BIAP_BRAIN_PYTHON")
+    configured = os.environ.get("BIAWWT_BRAIN_PYTHON") or os.environ.get("BIAP_BRAIN_PYTHON")
     if configured:
         path = Path(configured).expanduser()
         if not path.is_file():
@@ -24,7 +24,7 @@ def training_python():
         if path.is_file():
             return path
         raise RuntimeError("这份安装包缺少本地 Braindecode 运行库。请安装包含神经网络的版本，"
-                           "或将 BIAP_BRAIN_PYTHON 指向已安装 Braindecode 的 Python。")
+                           "或将 BIAWWT_BRAIN_PYTHON 指向已安装 Braindecode 的 Python。")
     return Path(sys.executable)
 
 

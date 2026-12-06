@@ -1,10 +1,14 @@
-# BIAP 脑电分析工作台
+# BIAWWT 脑电分析工作台
 
-<img src="assets/icon.png" alt="BIAP 蓝紫渐变脑波标志" width="96" height="96">
+<img src="assets/icon.png" alt="BIAWWT 蓝紫渐变脑波标志" width="96" height="96">
 
-BIAP 是面向社会科学实验的图形化 EEG 分析软件。用户可以在同一个桌面工作台完成数据预处理、事件分段、传统脑电分析、功能连接绘图、卷积神经网络（CNN）训练和报告导出。需要协助时，可在右上角打开「AI 助手」，选择模型，让智能体协助操作软件并预览参数修改。
+**Workflow, Workbench and Toolkit for Brain Information Analysis**（BIAWWT）是面向社会科学实验的图形化 EEG 分析软件。用户可以在同一个桌面工作台完成数据预处理、事件分段、传统脑电分析、功能连接绘图、卷积神经网络（CNN）训练和报告导出。需要协助时，可在右上角打开「AI 助手」，选择模型，让智能体协助操作软件并预览参数修改。
 
 **[下载最新正式版](../../releases/latest)** · [使用说明](使用说明.md)
+
+## 2.6.3 更名为 BIAWWT
+
+原 BIAP 工作台现更名为 BIAWWT。应用窗口、安装包、分析图表和新导出的报告使用新名称。已有项目可直接打开，旧版用户可通过「检查更新」升级。
 
 ## 2.6.2 单步预处理与整体时频分析
 
@@ -29,11 +33,11 @@ BIAP 是面向社会科学实验的图形化 EEG 分析软件。用户可以在�
 
 ## 其他分析功能
 
-打开 BIAP 后可继续上次项目、新建项目或打开已有项目。首次体验可以点「打开示例」，切换 Fz、Cz、Pz 查看随附记录的真实波形，再点「用此记录开始分析」进入独立的示例项目。
+打开 BIAWWT 后可继续上次项目、新建项目或打开已有项目。首次体验可以点「打开示例」，切换 Fz、Cz、Pz 查看随附记录的真实波形，再点「用此记录开始分析」进入独立的示例项目。
 
 「人工智能算法区」可用 Braindecode 的 EEGNet、ShallowFBCSPNet 和 Deep4Net 在本机训练卷积神经网络，预测实验条件或类别标签。报告记录所用架构与测试结果。[Braindecode 模型库](https://braindecode.org/stable/api.html)
 
-Windows x64 安装包内置三个网络的 CPU 训练环境，安装后即可离线使用。两种 macOS 安装包均需另配兼容的 Python 和 Braindecode 环境，通过 `BIAP_BRAIN_PYTHON` 指定解释器路径。本版的 CNN 训练验收在 Windows 上完成。
+Windows x64 安装包内置三个网络的 CPU 训练环境，安装后即可离线使用。两种 macOS 安装包均需另配兼容的 Python 和 Braindecode 环境，通过 `BIAWWT_BRAIN_PYTHON` 指定解释器路径。本版的 CNN 训练验收在 Windows 上完成。
 
 - **项目**：导入整个数据文件夹（按 被试/条件/文件 自动整理），或单个文件；一个被试可以有多条记录。支持原始数据（EDF/BDF/BrainVision/EEGLAB/CNT/GDF/FIF…）、MNE 分段数据和手册格式的 .mat 数组
 - **预处理**：只处理连续数据，不需要事件。自动识别非脑电通道、自动检测坏导、滤波、重参考、ICA（没有眼电通道时用前额电极识别眼电成分）
@@ -48,9 +52,9 @@ EEG 分析在本机进行。助手可以单独或并排打开，读取记录、�
 
 Windows 用户可从[最新正式版](../../releases/latest)下载文件名以 `Windows-x64.exe` 结尾的安装包。双击后可以选择安装位置和桌面快捷方式。
 
-从 2.5.8 起，BIAP 打开后会在后台检查新版，也可点左下角版本号手动检查或关闭自动提醒。收到提醒后由你决定何时下载、打开安装包。软件会验证发布者的清单签名和安装包的 SHA-256。下载支持 GitHub 官方地址与备用线路，检查更新只请求公开的版本信息。
+从 2.5.8 起，BIAWWT 打开后会在后台检查新版，也可点左下角版本号手动检查或关闭自动提醒。收到提醒后由你决定何时下载、打开安装包。软件会验证发布者的清单签名和安装包的 SHA-256。下载支持 GitHub 官方地址与备用线路，检查更新只请求公开的版本信息。
 
-**Mac**：Apple 芯片（M1/M2/M3/M4…）下载 `eeg-analyzer-*-macos-arm64.dmg`，Intel 芯片下载 `eeg-analyzer-*-macos-x86_64.dmg`。打开 dmg 后把软件拖进“应用程序”；第一次打开被拦截时，到“系统设置 → 隐私与安全性”点“仍要打开”。Mac 版由 GitHub Actions（`.github/workflows/build-macos.yml`）在 macOS 上自动打包并自检。
+**Mac**：Apple 芯片（M1/M2/M3/M4…）下载 `BIAWWT-*-macOS-arm64.dmg`，Intel 芯片下载 `BIAWWT-*-macOS-x86_64.dmg`。打开 dmg 后把软件拖进“应用程序”；第一次打开被拦截时，到“系统设置 → 隐私与安全性”点“仍要打开”。Mac 版由 GitHub Actions（`.github/workflows/build-macos.yml`）在 macOS 上自动打包并自检。
 
 历史版本如附有 `eeg-analyzer-*-windows-x64.zip` 免安装包，解压后可双击 `脑电分析软件.exe`。使用时请保留同目录的运行库。
 

@@ -1,15 +1,15 @@
-"""把脑电分析软件打包成 Windows 或 macOS 程序（PyInstaller，文件夹模式）。
+"""把BIAWWT打包成 Windows 或 macOS 程序（PyInstaller，文件夹模式）。
 
 用法（在本文件夹里）：
     D:\\miniconda\\python.exe build_exe.py                    只打包程序文件夹
-    D:\\miniconda\\python.exe build_exe.py --installer        再做成一个安装程序 脑电分析软件-安装.exe
+    D:\\miniconda\\python.exe build_exe.py --installer        再做成一个安装程序 BIAWWT-<版本>-Windows-x64.exe
     D:\\miniconda\\python.exe build_exe.py --installer-only   只用已打包的文件夹做安装程序
 
-输出：D:\\脑电分析软件\\脑电分析软件.exe（整个文件夹一起拷贝才能运行）。
+输出：D:\\BIAWWT\\BIAWWT\\BIAWWT.exe（整个文件夹一起拷贝才能运行）。
 打包放在 OneDrive 外面，避免几百 MB 的程序文件被同步。
 
 macOS（PyInstaller 不能跨平台，必须在 Mac 上打包；仓库里的 GitHub Actions 会自动做）：
-    python build_exe.py --dmg      生成 dist/脑电分析软件.app 和 .dmg 磁盘映像
+    python build_exe.py --dmg      生成 dist/BIAWWT.app 和 .dmg 磁盘映像
 """
 import os
 import shutil
@@ -17,11 +17,13 @@ import sys
 
 import PyInstaller.__main__
 
+from eegapp import APP_FULL_NAME, APP_NAME, __version__
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 IS_MAC = sys.platform == "darwin"
-DIST = os.environ.get("EEG_DIST", os.path.join(HERE, "dist") if IS_MAC else r"D:\脑电分析软件")
-WORK = os.environ.get("EEG_WORK", os.path.join(HERE, "build") if IS_MAC else r"D:\脑电分析软件_build")
-NAME = "脑电分析软件"
+DIST = os.environ.get("EEG_DIST", os.path.join(HERE, "dist") if IS_MAC else r"D:\BIAWWT")
+WORK = os.environ.get("EEG_WORK", os.path.join(HERE, "build") if IS_MAC else r"D:\BIAWWT_build")
+NAME = APP_NAME
 
 # 用不到、但会被 MNE 等库的可选导入顺带拉进来的大包
 EXCLUDES = [
@@ -72,6 +74,24 @@ def check_windows_icu(dist):
         print("移除与 Qt 不兼容的构建环境 ICU，使用 Windows 系统 ICU。")
 
 
+def windows_version_file(directory):
+    """Give Explorer the same product name and version as the desktop application."""
+    from pathlib import Path
+    from PyInstaller.utils.win32 import versioninfo as vi
+    numbers = tuple(map(int, __version__.split("."))) + (0,)
+    fields = {"CompanyName": NAME, "FileDescription": APP_FULL_NAME, "FileVersion": __version__,
+              "InternalName": NAME, "OriginalFilename": NAME + ".exe", "ProductName": NAME,
+              "ProductVersion": __version__}
+    version = vi.VSVersionInfo(
+        ffi=vi.FixedFileInfo(filevers=numbers, prodvers=numbers, fileType=1),
+        kids=[vi.StringFileInfo([vi.StringTable("040904B0", [vi.StringStruct(k, v) for k, v in fields.items()])]),
+              vi.VarFileInfo([vi.VarStruct("Translation", [0x0409, 1200])])])
+    path = Path(directory) / "windows-version.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(str(version), encoding="utf-8")
+    return str(path)
+
+
 def main():
     if _app_running():
         print(f"{NAME} 正在运行，请先关闭它再打包（否则旧文件被占用，打包会失败）。")
@@ -92,8 +112,9 @@ def main():
     if IS_MAC:
         args += ["--osx-bundle-identifier", "com.eeganalyzer.app"]
     if os.name == "nt":
-        # Optional imageio/pyqtgraph movie export backends. BIAP exports plots and reports.
-        args += ["--exclude-module", "cv2", "--exclude-module", "imageio_ffmpeg"]
+        # Optional imageio/pyqtgraph movie export backends. BIAWWT exports plots and reports.
+        args += ["--version-file", windows_version_file(WORK),
+                 "--exclude-module", "cv2", "--exclude-module", "imageio_ffmpeg"]
     # PyInstaller 的 mne 钩子会漏掉部分标准电极模板（colin27 / fsaverage / spherical）和图标，显式补上
     import mne
     mne_dir = os.path.dirname(mne.__file__)
@@ -116,7 +137,8 @@ def main():
         src = os.path.join(HERE, f)
         if os.path.exists(src):
             shutil.copy(src, out)
-    print(f"\n完成：{os.path.join(out, NAME + '.exe')}")
+    application = os.path.join(DIST, NAME + ".app") if IS_MAC else os.path.join(out, NAME + ".exe")
+    print(f"\n完成：{application}")
     if "--installer" in sys.argv:
         return make_installer(out)
     if IS_MAC and "--dmg" in sys.argv:
@@ -128,8 +150,6 @@ def make_dmg():
     """macOS：把 .app、“应用程序”文件夹的替身和说明一起做成 .dmg 磁盘映像。"""
     import platform
     import subprocess
-    sys.path.insert(0, HERE)
-    from eegapp import __version__
     app = os.path.join(DIST, NAME + ".app")
     if not os.path.isdir(app):
         print(f"没找到 {app}")
@@ -144,7 +164,7 @@ def make_dmg():
         src = os.path.join(HERE, f)
         if os.path.exists(src):
             shutil.copy(src, stage)
-    out = os.path.join(DIST, f"eeg-analyzer-{__version__}-macos-{arch}.dmg")
+    out = os.path.join(DIST, f"{NAME}-{__version__}-macOS-{arch}.dmg")
     if os.path.exists(out):
         os.remove(out)
     subprocess.run(["hdiutil", "create", "-volname", NAME, "-srcfolder", stage, "-ov", "-format", "UDZO", out],
@@ -156,14 +176,12 @@ def make_dmg():
 ISCC = [os.environ.get("ISCC", ""), r"D:\tools\InnoSetup\ISCC.exe",
         os.path.expandvars(r"%LOCALAPPDATA%\Programs\Inno Setup 7\ISCC.exe"),
         r"C:\Program Files (x86)\Inno Setup 7\ISCC.exe", r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"]
-INSTALLER_OUT = os.environ.get("EEG_SETUP_OUT", r"D:\脑电分析软件_安装包")
+INSTALLER_OUT = os.environ.get("EEG_SETUP_OUT", r"D:\BIAWWT_安装包")
 
 
 def make_installer(dist=None):
-    """把打包好的程序文件夹做成单个安装程序：脑电分析软件-安装.exe（需要 Inno Setup）。"""
+    """把打包好的程序文件夹做成单个安装程序 BIAWWT-<版本>-Windows-x64.exe（需要 Inno Setup）。"""
     import subprocess
-    sys.path.insert(0, HERE)
-    from eegapp import __version__
     dist = dist or os.path.join(DIST, NAME)
     check_windows_icu(dist)
     if not os.path.isfile(os.path.join(dist, "brain-runtime", "runtime-packages.json")):
@@ -176,7 +194,7 @@ def make_installer(dist=None):
     r = subprocess.run([iscc, "/Q", f"/DMyAppVersion={__version__}", f"/DDistDir={dist}",
                         f"/DOutDir={INSTALLER_OUT}", os.path.join(HERE, "installer.iss")])
     if r.returncode == 0:
-        print(f"安装包：{os.path.join(INSTALLER_OUT, NAME + '-安装.exe')}")
+        print(f"安装包：{os.path.join(INSTALLER_OUT, f'{NAME}-{__version__}-Windows-x64.exe')}")
     return r.returncode
 
 

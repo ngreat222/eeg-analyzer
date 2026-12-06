@@ -5,6 +5,7 @@ from unittest.mock import patch
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QSplashScreen, QWidget
 
+from eegapp import APP_NAME
 from eegapp.compat import resource_path
 from eegapp.ui.wave_browser import open_browser
 
@@ -27,7 +28,7 @@ class WaveBrowserBrand(unittest.TestCase):
 
         class Browser(QWidget):
             def showEvent(self, event):
-                seen.append((self.windowIcon().cacheKey(), app.applicationName(), app.organizationName()))
+                seen.append((self.windowTitle(), self.windowIcon().cacheKey(), app.applicationName(), app.organizationName()))
                 super().showEvent(event)
 
         def factory(**kwargs):
@@ -39,7 +40,7 @@ class WaveBrowserBrand(unittest.TestCase):
 
         browser = open_browser("ICA 成分波形", factory)
         try:
-            self.assertEqual(seen, [(icon.cacheKey(), name, org)])
+            self.assertEqual(seen, [(f"ICA 成分波形 · {APP_NAME}", icon.cacheKey(), name, org)])
             self.assertFalse(any(isinstance(w, QSplashScreen) and w.isVisible() for w in app.topLevelWidgets()))
         finally:
             browser.close()

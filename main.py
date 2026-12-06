@@ -1,4 +1,4 @@
-"""脑电分析软件的桌面与自检入口。"""
+"""BIAWWT 的桌面与自检入口。"""
 import multiprocessing
 import sys
 
@@ -8,7 +8,7 @@ def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
         from eegapp import selftest
         return selftest.run(sys.argv[2])
-    from eegapp import compat
+    from eegapp import APP_NAME, __version__, compat
     compat.prepare_environment()
 
     from PySide6.QtCore import QLibraryInfo, Qt, QTranslator
@@ -18,13 +18,15 @@ def main():
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication.instance() or QApplication(sys.argv)
-    app.setApplicationName("脑电分析软件")
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
+    app.setApplicationVersion(__version__)
     try:
         instance = DesktopInstance()
         if not instance.start():
             return 0
     except OSError as error:
-        QMessageBox.warning(None, "打开 BIAP", str(error))
+        QMessageBox.warning(None, f"打开 {APP_NAME}", str(error))
         return 1
 
     try:

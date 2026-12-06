@@ -1,6 +1,6 @@
 # ICBM152 display surface
 
-BIAP uses the publicly distributed ICBM 152 nonlinear asymmetrical average 2009c human MRI template to provide spatial context for EEG sensor networks. The two folded surfaces were reconstructed from its TemplateFlow 1 mm anatomical segmentation. They depict the cerebral hemispheres around the middle of the cortical ribbon. They do not depict an individual participant's anatomy, a cortical parcellation, or EEG sources. Electrode and line colors represent sensor statistics. Shading of the anatomical mesh represents geometry only.
+BIAWWT uses the publicly distributed ICBM 152 nonlinear asymmetrical average 2009c human MRI template to provide spatial context for EEG sensor networks. The two folded surfaces were reconstructed from its TemplateFlow 1 mm anatomical segmentation. They depict the cerebral hemispheres around the middle of the cortical ribbon. They do not depict an individual participant's anatomy, a cortical parcellation, or EEG sources. Electrode and line colors represent sensor statistics. Shading of the anatomical mesh represents geometry only.
 
 ## Source and permission
 

@@ -14,6 +14,7 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog, QComboBox, QLabel, QMessageBox, QScrollArea, QVBoxLayout, QWidget
 
+from .. import APP_FULL_NAME, APP_NAME, __version__
 from ..theme import C
 from .base import BasePage
 from .file_locations import desktop_folder
@@ -283,7 +284,8 @@ def export_report(out, project_name, items):
         counts += f" · {len(stages)} 个处理步骤"
         parts.append(f"<details><summary>处理记录（{len(stages)} 步）</summary>{''.join(stages)}</details>")
     page = f"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(project_name)} 分析报告</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(project_name)} 分析报告 · {APP_NAME}</title>
+<meta name="generator" content="{APP_NAME} {__version__}">
 <style>
 body{{margin:0;background:{C['bg']};color:{C['text']};font-family:"Microsoft YaHei UI","PingFang SC","Hiragino Sans GB",sans-serif;}}
 main{{max-width:1080px;margin:0 auto;padding:32px 20px 60px}}
@@ -303,6 +305,7 @@ th,td{{border-bottom:1px solid {C['line']};padding:6px 8px;text-align:left}} th{
 <h1>{html.escape(project_name)} · 分析报告</h1>
 <p class="sub">生成时间 {datetime.now():%Y-%m-%d %H:%M} · {counts} · 图片在“图”文件夹，数值在“数据”文件夹</p>
 {''.join(parts)}
+<footer class="meta">{APP_NAME} · {APP_FULL_NAME}</footer>
 </main></body></html>"""
     path = os.path.join(out, "报告.html")
     with open(path, "w", encoding="utf-8") as fh:

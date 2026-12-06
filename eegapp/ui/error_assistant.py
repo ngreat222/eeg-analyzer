@@ -6,6 +6,7 @@ from threading import Thread
 from PySide6.QtCore import QEvent, QObject, QTimer, Signal, Slot
 from PySide6.QtWidgets import QMessageBox
 
+from .. import APP_NAME
 from ..core import error_explanation
 
 
@@ -57,7 +58,7 @@ class ErrorAssistant(QObject):
             except RuntimeError:
                 pass  # The window was destroyed while the network read was pending.
 
-        Thread(target=work, daemon=True, name="BIAP error explanation").start()
+        Thread(target=work, daemon=True, name=f"{APP_NAME} error explanation").start()
 
     @Slot(object, str)
     def _receive(self, ticket, answer):

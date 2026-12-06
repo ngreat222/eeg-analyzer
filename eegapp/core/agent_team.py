@@ -7,6 +7,7 @@ from threading import Event
 from urllib.parse import urlsplit
 from urllib.request import Request
 
+from .. import APP_NAME
 from . import attachments, workbench
 
 
@@ -192,7 +193,7 @@ def review(state, refs, question, key, provider="DeepSeek", model=None, endpoint
             raise ValueError("已停止等待模型回复。")
         key, provider, model, url = connections[role]
         coordinator = role == "team_coordinator"
-        prompt = "你是 BIAP 的" + ROLES[role] + "。"
+        prompt = f"你是 {APP_NAME} 的{ROLES[role]}。"
         prompt += SYNTHESIS_PROMPT if coordinator else SPECIALTIES[role] + REVIEW_PROMPT
         if not coordinator:
             prompt += ICA_PROMPT if seen else "无绑定的 ICA 图，components 填空数组，仅依据快照回答当前问题。"
@@ -235,7 +236,7 @@ def review(state, refs, question, key, provider="DeepSeek", model=None, endpoint
         trace.append((ROLES[role], result))
         notify(role, "done", result)
 
-    pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="BIAP-EEG-review")
+    pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix=f"{APP_NAME}-EEG-review")
     active = None
     try:
         pending = {}

@@ -1,4 +1,4 @@
-"""The project launcher and a three-second preview of BIAP's bundled EEGLAB recording."""
+"""The project launcher and a three-second preview of the bundled EEGLAB recording."""
 import struct
 from pathlib import Path
 
@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPain
 from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton,
                                QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import __version__, theme
+from .. import APP_FULL_NAME, APP_NAME, __version__, theme
 from ..compat import resource_path
 
 
@@ -204,10 +204,9 @@ class WelcomePage(QWidget):
         logo = QLabel()
         logo.setPixmap(QIcon(resource_path("assets", "icon.png")).pixmap(QSize(46, 46), self.devicePixelRatioF()))
         brand.addWidget(logo)
-        brand.addWidget(_label("BIAP", "BrandName"))
+        brand.addWidget(_label(APP_NAME, "BrandName"))
         brand.addWidget(_label("│", "Muted"))
-        brand.addWidget(_label("脑电分析工作台", "Muted"))
-        brand.addStretch()
+        brand.addWidget(_label(APP_FULL_NAME, "Muted", wrap=True), 1)
         self.column.addLayout(brand)
         self.column.addSpacing(14)
         line = QFrame()
@@ -385,7 +384,7 @@ class WelcomePage(QWidget):
     def set_recent(self, name, subject_count=0, record_count=0):
         self._project_name = name
         has_recent = name is not None
-        self.greeting.setText("欢迎回来" if has_recent else "欢迎使用 BIAP")
+        self.greeting.setText("欢迎回来" if has_recent else f"欢迎使用 {APP_NAME}")
         self.recent_heading.setText("上次打开的项目" if has_recent else "开始第一个项目")
         self.name.set_name(name or "")
         self.counts.setText(f"{subject_count} 名被试 · {record_count} 条记录")

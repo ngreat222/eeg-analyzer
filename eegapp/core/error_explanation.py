@@ -1,8 +1,10 @@
-"""Turn a BIAP failure into an explanation without sending project data or logs."""
+"""Turn a workflow failure into an explanation without sending project data or logs."""
 import json
 import re
 from dataclasses import dataclass
 from urllib.request import Request
+
+from .. import APP_NAME
 
 
 @dataclass(frozen=True)
@@ -42,7 +44,7 @@ _RULES = (
     (r"memoryerror|out of memory|unable to allocate", "可用内存不足以完成本次计算。", "先选一条记录或较短的时间范围重新运行，再逐步扩大分析范围。"),
     (r"not json serializable|cannot serialize|无法序列化", "软件在转换数据格式时遇到不支持的值。", "打开日志核对出错的处理步骤。该问题可能需要修复软件的数据转换；保留原始记录和本次错误日志。"),
     (r"已在其他窗口|发生变化|已变化", "数据已在其他位置修改，当前界面的内容可能已过期。", "重新打开原记录或对话，核对最新内容后再修改。"),
-    (r"找不到.*braindecode|缺少.*braindecode|未安装 braindecode|缺少本地 cnn", "CNN 训练环境缺少所需组件。", "检查当前 BIAP 安装是否包含神经网络运行库；已有分段可以保留，修复环境后再训练。"),
+    (r"找不到.*braindecode|缺少.*braindecode|未安装 braindecode|缺少本地 cnn", "CNN 训练环境缺少所需组件。", f"检查当前 {APP_NAME} 安装是否包含神经网络运行库；已有分段可以保留，修复环境后再训练。"),
     (r"401\b|403\b|认证失败|invalid api key|unauthorized", "模型服务拒绝了本次身份验证。", "打开助手的模型连接，核对当前服务地址、模型和密钥后重试。"),
     (r"429\b|rate limit|请求过于频繁|限流|额度", "模型服务的调用频率或额度受限。", "稍后重试；如果持续出现，请核对当前服务的可用额度。"),
     (r"ssl|tls|unexpected_eof|连接|timed? ?out|timeout|urlopen|connection|服务暂时不可用", "助手与模型服务之间的连接未能完成。", "核对模型服务地址和当前网络或代理，连接恢复后再发送一次。"),
@@ -71,7 +73,7 @@ def model_explanation(issue, connection):
 
     key, _, model, base = connection
     messages = [
-        {"role": "system", "content": "你是 BIAP 脑电分析软件的技术支持。根据提供的故障摘要，用简短中文说明用户现在能做的具体检查。"
+        {"role": "system", "content": f"你是 {APP_NAME} 脑电分析软件的技术支持。根据提供的故障摘要，用简短中文说明用户现在能做的具体检查。"
          "只解释，不执行操作。不虚构检查结果，不重复报告项目已修改。不要求用户上传原始数据或密钥。用一到三句话。"},
         {"role": "user", "content": issue.summary()},
     ]

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDial
     QMainWindow, QStackedWidget, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTabWidget, QTableView,
     QSizePolicy, QTextBrowser, QVBoxLayout, QWidget)
 
-from eegapp import compat, theme
+from eegapp import APP_NAME, compat, theme
 from eegapp.core import workbench as engine, attachments, credentials
 from .chat_transcript import ChatTranscript, ElidedButton
 from . import chat_appearance
@@ -912,7 +912,7 @@ class Studio(QMainWindow):
         if self.proposals:
             self.open_inspector(2)
         else:
-            self.say("BIAP","这次的建议已经处理好了。")
+            self.say(APP_NAME, "这次的建议已经处理好了。")
 
     @staticmethod
     def heading(text):
@@ -1029,7 +1029,8 @@ class Studio(QMainWindow):
         self.edit.setPlainText(saved.get("draft", ""))
         for event, technical in self._history_for_display(self.entries):
             if event["kind"] == "message":
-                self.chat.message(event["who"], event["text"], markdown=event["who"] in engine.PROVIDERS or event["who"] == "协作助手")
+                who = APP_NAME if event["who"] == "BIAP" else event["who"]
+                self.chat.message(who, event["text"], markdown=who in engine.PROVIDERS or who == "协作助手")
             elif event["kind"] == "tools":
                 self.chat.restored_activity(event["lines"])
             elif event["kind"] == "diagnostic":

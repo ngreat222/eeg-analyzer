@@ -1,8 +1,10 @@
-"""BIAP's per-service API keys in the current user's operating-system vault."""
+"""Per-service API keys in the current user's operating-system vault."""
 import ctypes as ct
 import hashlib
 import sys
 from urllib.parse import urlsplit, urlunsplit
+
+from .. import APP_NAME
 
 
 class VaultError(RuntimeError):
@@ -139,7 +141,7 @@ def _vault(operation, provider, base, value=b""):
             return _macos(operation, target, value)
     except (OSError, AttributeError, UnicodeError) as exc:
         raise VaultError("无法访问系统凭据库。") from exc
-    raise VaultError("当前系统没有可用的 BIAP 凭据库。")
+    raise VaultError(f"当前系统没有可用的 {APP_NAME} 凭据库。")
 
 
 def read_key(provider, base):

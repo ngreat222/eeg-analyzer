@@ -21,6 +21,9 @@ def restyle_figure(fig, colors):
         for spine in ax.spines.values():
             spine.set_edgecolor(theme.C["axis"])
     for artist in fig.findobj(Text):
+        if artist.get_gid() == "biawwt-figure-credit":
+            artist.set_color(theme.C["text2"])
+            continue
         color = artist.get_color()
         if isinstance(color, str) and color.lower() in colors:
             artist.set_color(colors[color.lower()])

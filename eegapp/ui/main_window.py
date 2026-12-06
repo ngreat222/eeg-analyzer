@@ -1,4 +1,4 @@
-"""BIAP's preparation, research analysis, and assistant workspaces."""
+"""The desktop's preparation, research analysis, and assistant workspaces."""
 import os
 from datetime import datetime
 
@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QFi
                                QMessageBox, QPlainTextEdit, QProgressBar, QStackedWidget,
                                QVBoxLayout, QWidget, QSizePolicy, QScrollArea, QSplitter, QToolBar)
 
-from .. import APP_NAME, __version__
+from .. import APP_FULL_NAME, APP_NAME, __version__
 from ..core import project as pj
 from .. import theme
 from ..theme import C
@@ -116,7 +116,7 @@ class MainWindow(QMainWindow):
             home = bar.addAction(icon("mdi6.home-outline", C["text2"]), "欢迎页")
             home.triggered.connect(on_home)
             bar.widgetForAction(home).setAccessibleName("欢迎页")
-        self.location = label("BIAP 工作台", "Sub")
+        self.location = label(f"{APP_NAME} 工作台", "Sub")
         bar.addWidget(self.location)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -267,7 +267,9 @@ class MainWindow(QMainWindow):
         head.addWidget(logo)
         identity = QVBoxLayout()
         identity.setSpacing(0)
-        identity.addWidget(label("BIAP", "Brand"))
+        brand = label(APP_NAME, "Brand")
+        brand.setToolTip(APP_FULL_NAME)
+        identity.addWidget(brand)
         identity.addWidget(label("脑电分析工作台", "Caption"))
         head.addLayout(identity)
         head.addStretch(1)

@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QHeaderView,
                                QInputDialog, QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from .. import APP_NAME
 from ..core import quality
 from .channel_selection import ChannelPicker
 from .common import fspin
@@ -75,7 +76,7 @@ class SegmentWaveform(QWidget):
     def plot_rect(self):
         label_w = max((self.fontMetrics().horizontalAdvance(ch) for ch in self.names), default=35) + 12
         left = min(self.width() // 4, max(48, label_w))
-        return QRectF(left, 8, max(1, self.width() - left - 15), max(1, self.height() - 38))
+        return QRectF(left, 8, max(1, self.width() - left - 15), max(1, self.height() - 38 - self.fontMetrics().height()))
 
     def time_at(self, x):
         box = self.plot_rect()
@@ -134,6 +135,16 @@ class SegmentWaveform(QWidget):
         self.lines = lines
         return lines
 
+    def draw_credit(self, painter):
+        painter.save()
+        painter.setClipping(False)
+        font = painter.font()
+        font.setPointSizeF(8)
+        painter.setFont(font)
+        painter.setPen(self.palette().placeholderText().color())
+        painter.drawText(self.rect().adjusted(2, 0, -4, -1), Qt.AlignRight | Qt.AlignBottom, APP_NAME)
+        painter.restore()
+
     def paintEvent(self, _):
         painter = QPainter(self)
         palette = self.palette()
@@ -172,6 +183,7 @@ class SegmentWaveform(QWidget):
         if not np.isfinite(self.samples).any():
             painter.setPen(palette.text().color())
             painter.drawText(box, Qt.AlignCenter, "请选择要显示的通道" if not self.names else "这段波形缺少有效采样")
+        self.draw_credit(painter)
 
 
 class SegmentEditor(QDialog):

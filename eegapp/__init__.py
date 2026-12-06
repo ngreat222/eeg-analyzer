@@ -1,4 +1,5 @@
-"""脑电分析软件：把 EEG Handbook（MNE-Python）第 1、3、4 章和第 2 章统计方法做成桌面程序。"""
+"""Desktop workflow, workbench and toolkit for EEG analysis."""
 
-__version__ = "2.6.2"
-APP_NAME = "脑电分析软件"
+__version__ = "2.6.3"
+APP_NAME = "BIAWWT"
+APP_FULL_NAME = "Workflow, Workbench and Toolkit for Brain Information Analysis"

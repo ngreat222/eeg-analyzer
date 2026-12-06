@@ -4,6 +4,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
+from eegapp import APP_NAME
 from eegapp.core import agent_team, workbench
 
 
@@ -30,7 +31,7 @@ class CollaborationTests(unittest.TestCase):
     @staticmethod
     def request_data(req):
         system, user = json.loads(req.data)["messages"]
-        role = next(role for role, label in agent_team.ROLES.items() if system["content"].startswith(f"你是 BIAP 的{label}。"))
+        role = next(role for role, label in agent_team.ROLES.items() if system["content"].startswith(f"你是 {APP_NAME} 的{label}。"))
         content = user["content"]
         evidence = json.loads(content[0]["text"] if isinstance(content, list) else content)
         return role, evidence

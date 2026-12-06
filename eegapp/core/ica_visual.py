@@ -3,6 +3,8 @@ import mne
 import numpy as np
 from matplotlib.figure import Figure
 
+from ..figure_brand import credit_figure
+
 
 def standardized(signal):
     valid = np.isfinite(signal)
@@ -86,6 +88,7 @@ def evidence(raw, ica, picks, folder, *, cancelled=None):
         fig.suptitle(f"ICA component {idx}  |  {sfreq:g} Hz  |  passband "
                      f"{raw.info['highpass']:g}–{raw.info['lowpass']:g} Hz", color="black")
         path = folder / f"IC-{idx:03d}.png"
+        credit_figure(fig)
         fig.savefig(path, dpi=145, facecolor="white")
         fig.clear()
         result.append(path)

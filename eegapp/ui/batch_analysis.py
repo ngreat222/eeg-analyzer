@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QScrollArea, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from .. import APP_FULL_NAME, APP_NAME, __version__
 from ..core.batch_analysis import BatchSettings, analyze_input, batch_inputs, input_options
 from ..core.single import format_channels, channel_names
 from .base import BasePage
@@ -51,13 +52,15 @@ def _save_summary(folder, state, metrics):
     project_name = escape(state["project"])
     status = "已按要求停止" if state.get("stopped") else ("已结束" if state["finished"] else "结果随各项计算写入")
     index = f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>{project_name} · 批量分析</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{project_name} · 批量分析 · {APP_NAME}</title>
+<meta name="generator" content="{APP_NAME} {__version__}">
 <style>body{{max-width:980px;margin:40px auto;padding:0 18px;font:16px/1.65 system-ui,sans-serif;color:#263528;background:#fafbf7}}
 h1{{font-weight:600;margin-bottom:0}}table{{width:100%;border-collapse:collapse}}th,td{{padding:9px 6px;text-align:left;border-bottom:1px solid #d9dfd3;overflow-wrap:anywhere}}a{{color:#375e27}}</style>
 <h1>{project_name} · 批量分析</h1><p>{escape(state['started'])} · {status}</p>
 <p><a href="{quote('指标汇总.csv')}">下载各项指标汇总 CSV</a></p>
 <table><thead><tr><th>记录或分段</th><th>来源</th><th>分析</th><th>状态</th><th>结果</th></tr></thead>
-<tbody>{''.join(body)}</tbody></table></html>"""
+<tbody>{''.join(body)}</tbody></table>
+<footer><small>{APP_NAME} · {APP_FULL_NAME}</small></footer></html>"""
     _write(folder / "index.html", index)
     _write(folder / "批次.json", json.dumps(state, ensure_ascii=False, indent=2))
 

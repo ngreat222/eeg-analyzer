@@ -10,6 +10,7 @@ from matplotlib.patches import Circle, PathPatch
 from matplotlib.path import Path
 from matplotlib.tri import Triangulation
 
+from ..figure_brand import credit_figure
 from .brain_surface import BRAIN_VIEWS, brain_projections_for_sensors
 
 
@@ -200,4 +201,5 @@ def network_figure(names, positions, matrix, node_values, title, max_edges=60, n
                  f"显示 {len(edges)} 条高于均值（{threshold:.3f}）的连接")
     figure.text(.5, .006, f"{note}   ·   {edge_note}",
                 color=INK, ha="center", va="bottom", fontsize=7.5)
+    credit_figure(figure)
     return figure

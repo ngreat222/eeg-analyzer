@@ -1,4 +1,4 @@
-"""Sign the latest complete BIAP release for the desktop update feed."""
+"""Sign the latest complete BIAWWT release for the desktop update feed."""
 import argparse
 import base64
 import json
@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from eegapp.core.update_key import PUBLIC_KEY_B64
-from eegapp.core.updater import ASSET_NAMES, version_key
+from eegapp.core.updater import ASSET_NAMES, asset_filename, version_key
 
 REPO = "ngreat222/eeg-analyzer"
 
@@ -25,8 +25,8 @@ def release_payload(release):
     version_key(version)
     available = {asset["name"]: asset for asset in release["assets"]}
     assets = {}
-    for platform, template in ASSET_NAMES.items():
-        name = template.format(version)
+    for platform in ASSET_NAMES:
+        name = asset_filename(platform, version)
         asset = available.get(name)
         if not asset or asset["state"] != "uploaded" or not asset.get("digest"):
             print(f"Waiting for {name}.")
@@ -61,7 +61,7 @@ def write_feed(release, target):
     data = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
     envelope = {"payload": base64.b64encode(data).decode(), "signature": base64.b64encode(key.sign(data)).decode()}
     target.write_text(json.dumps(envelope) + "\n", encoding="utf-8")
-    print(f"Signed BIAP {payload['version']} for {len(payload['assets'])} platforms.")
+    print(f"Signed BIAWWT {payload['version']} for {len(payload['assets'])} platforms.")
 
 
 if __name__ == "__main__":

@@ -80,7 +80,7 @@ class WelcomeWindow(QMainWindow):
         popup_appearance().refresh()
         self.workspace = None
         self.opening = False
-        self.setWindowTitle(f"欢迎使用 BIAP — {APP_NAME} {__version__}")
+        self.setWindowTitle(f"欢迎使用 {APP_NAME} {__version__}")
         screen = self.screen().availableGeometry()
         self.resize(min(1280, screen.width()), min(800, screen.height()))
         self.welcome = WelcomePage(self)
