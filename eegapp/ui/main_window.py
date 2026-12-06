@@ -595,10 +595,10 @@ class MainWindow(QMainWindow):
         if self.stack.currentWidget() is self.pages["报告"]:
             self.pages["报告"].on_show()
 
-    def keep_window(self, win, on_close=None, *, record_id=None):
+    def keep_window(self, win, on_close=None, *, record_id=None, mark_mode=None):
         self._windows.append(win)
         sig = getattr(win, "gotClosed", None)
-        commit = {"record": record_id, "saved": False}
+        commit = {"record": record_id, "saved": False, "mode": mark_mode}
         if record_id is not None:
             self._mark_editors[win] = commit
 

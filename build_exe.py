@@ -150,6 +150,7 @@ def make_dmg():
     """macOS：把 .app、“应用程序”文件夹的替身和说明一起做成 .dmg 磁盘映像。"""
     import platform
     import subprocess
+    import time
     app = os.path.join(DIST, NAME + ".app")
     if not os.path.isdir(app):
         print(f"没找到 {app}")
@@ -167,8 +168,16 @@ def make_dmg():
     out = os.path.join(DIST, f"{NAME}-{__version__}-macOS-{arch}.dmg")
     if os.path.exists(out):
         os.remove(out)
-    subprocess.run(["hdiutil", "create", "-volname", NAME, "-srcfolder", stage, "-ov", "-format", "UDZO", out],
-                   check=True)
+    command = ["hdiutil", "create", "-volname", NAME, "-srcfolder", stage, "-ov", "-format", "UDZO", out]
+    for attempt in range(3):
+        result = subprocess.run(command, capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+        print(result.stdout, end="")
+        print(result.stderr, end="", file=sys.stderr)
+        if result.returncode == 0:
+            break
+        if attempt == 2 or "resource busy" not in result.stderr.lower():
+            result.check_returncode()
+        time.sleep(5 * (attempt + 1))
     print(f"磁盘映像：{out}")
     return 0
 

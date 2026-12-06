@@ -1293,7 +1293,7 @@ class PreprocessPage(BasePage):
                 message = f"{r.id} · 已保存 {len(bads)} 个坏导和 {len(segments)} 个坏段，处理这条记录后生效。"
                 self.ctx.statusBar().showMessage(message)
                 log(message)
-            self.ctx.keep_window(b, closed, record_id=r.id)
+            self.ctx.keep_window(b, closed, record_id=r.id, mark_mode="坏导和坏段")
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "波形浏览器", str(e))
 
@@ -1505,7 +1505,7 @@ class PreprocessPage(BasePage):
                     QMessageBox.warning(self, "无法保存成分标记", str(exc))
                     return False
 
-            self.ctx.keep_window(browser, closed, record_id=rec.id)
+            self.ctx.keep_window(browser, closed, record_id=rec.id, mark_mode="ICA 成分")
         except (ValueError, RuntimeError, OSError) as exc:
             QMessageBox.information(self, "成分波形", str(exc))
 

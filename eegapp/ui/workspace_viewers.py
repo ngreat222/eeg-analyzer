@@ -32,11 +32,14 @@ class ViewerControls:
             raise ValueError("波形窗口已关闭、正在运行或有待确认的对话框，请重新读取工作窗口。")
         return win
 
-    @staticmethod
-    def mode(win):
+    def mode(self, win):
+        registered = self.host._mark_editors.get(win, {}).get("mode")
+        if registered:
+            return registered
         if win.mne.instance_type == "ica":
             return "ICA 成分"
-        if win.windowTitle().endswith("关闭窗口后保存"):
+        # Older waveform editors only supplied their purpose in the title.
+        if win.windowTitle().removesuffix(f" · {APP_NAME}").endswith("关闭窗口后保存"):
             return "事件"
         return "坏导和坏段"
 

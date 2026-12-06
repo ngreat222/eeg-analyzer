@@ -1,5 +1,6 @@
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PySide6.QtGui import QIcon
@@ -44,6 +45,28 @@ class WaveBrowserBrand(unittest.TestCase):
             self.assertFalse(any(isinstance(w, QSplashScreen) and w.isVisible() for w in app.topLevelWidgets()))
         finally:
             browser.close()
+
+    def test_assistant_uses_registered_mark_mode_and_recognizes_older_editors(self):
+        from eegapp.ui.main_window import MainWindow
+        from eegapp.ui.workspace_viewers import ViewerControls
+
+        host = SimpleNamespace(_windows=[], _mark_editors={})
+        viewers = ViewerControls(host, None, None)
+        window = QWidget()
+        self.addCleanup(window.close)
+        window.mne = SimpleNamespace(instance_type="raw")
+        MainWindow.keep_window(host, window, record_id="record", mark_mode="事件")
+        window.setWindowTitle(f"示例记录 · {APP_NAME}")
+        self.assertEqual(viewers.mode(window), "事件")
+
+        host._mark_editors[window].pop("mode")
+        for suffix in ("", f" · {APP_NAME}"):
+            window.setWindowTitle("示例记录：选择事件名，拖动标记；关闭窗口后保存" + suffix)
+            self.assertEqual(viewers.mode(window), "事件")
+        window.setWindowTitle("原始波形")
+        self.assertEqual(viewers.mode(window), "坏导和坏段")
+        window.mne.instance_type = "ica"
+        self.assertEqual(viewers.mode(window), "ICA 成分")
 
     def test_loader_closes_on_failure_and_missing_backend(self):
         def fail(**_):

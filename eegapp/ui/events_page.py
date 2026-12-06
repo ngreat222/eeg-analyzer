@@ -580,7 +580,7 @@ class EventsPage(BasePage):
                     return False
                 finally:
                     raw.close()
-            self.ctx.keep_window(b, closed, record_id=r.id)
+            self.ctx.keep_window(b, closed, record_id=r.id, mark_mode="事件")
             if isinstance(b, QWidget) and hasattr(b, "_toggle_annotation_fig"):
                 if not b.mne.annotation_mode:
                     b._toggle_annotation_fig()
